@@ -3,8 +3,8 @@
 // 4 Chế độ: Luyện từng nốt · Luyện nốt chạy · Ôn tập nốt sai · Tra cứu nốt
 // ============================================================================
 
-import { KEY_OPTIONS, SCALES, generateVoicedProgression, midiToFreq, midiToNoteName } from './theory.js?v=44';
-import { getQwertyLabelForMidi } from './midiController.js?v=44';
+import { KEY_OPTIONS, SCALES, generateVoicedProgression, midiToFreq, midiToNoteName } from './theory.js?v=45';
+import { getQwertyLabelForMidi } from './midiController.js?v=45';
 import {
   FALLING_NOTES_SONGS,
   PIANO_CHORD_PROGRESSIONS,
@@ -13,12 +13,12 @@ import {
   detectChordFromMidis,
   doesActiveMatchChord,
   getScaleGuideInfo,
-} from './musicTheory.js?v=44';
+} from './musicTheory.js?v=45';
 import {
   generateEarQuestion,
   loadEarStats,
   saveEarOutcome,
-} from './earTraining.js?v=44';
+} from './earTraining.js?v=45';
 import {
   ALL_LESSONS,
   CURRICULUM_STAGES,
@@ -30,9 +30,9 @@ import {
   recordLessonExerciseScore,
   resetTheoryProgress,
   setLastLessonId,
-} from './curriculumData.js?v=44';
-import { TheoryExerciseRunner } from './theoryExercises.js?v=44';
-import { bindTheoryDiagrams, renderTheoryDiagramHtml } from './theoryDiagrams.js?v=44';
+} from './curriculumData.js?v=45';
+import { TheoryExerciseRunner } from './theoryExercises.js?v=45';
+import { bindTheoryDiagrams, renderTheoryDiagramHtml } from './theoryDiagrams.js?v=45';
 import {
   CLEF_META,
   KEYBOARD_MAP,
@@ -49,12 +49,12 @@ import {
   pickRandomNote,
   recordTrainerOutcome,
   saveTrainerSessionSummary,
-} from './trainerData.js?v=44';
+} from './trainerData.js?v=45';
 import {
   ScrollingStaffView,
   renderReferenceStaff,
   renderSingleNoteStaff,
-} from './staffRenderer.js?v=44';
+} from './staffRenderer.js?v=45';
 
 function escapeHtml(str) {
   return String(str).replace(/[&<>"']/g, (c) => ({
@@ -100,7 +100,7 @@ export class MusicTrainer {
       showScaleGuide: true,
       viewMode: 'scroll', // 'scroll' | 'fit' cho bàn phím 88 phím trong Phòng tập Tự do
       dynamics: 55,
-      reverb: 32,
+      reverb: 28,
       condition: 20,
     };
 
@@ -2218,8 +2218,25 @@ export class MusicTrainer {
       })
       .join('');
 
+    const st = this.audio.getPianoEngineStatus?.() || {
+      state: 'idle',
+      label: 'Đang nạp Sampler Đàn Cơ...',
+      modeLabel: 'U4 Felt I · 1850Hz',
+    };
+    const pedDeckHeaderHtml = `
+      <div class="virtual-pedals-header">
+        <span class="virtual-pedals-title">BÀN ĐẠP ĐỒNG (BRASS PEDALS)</span>
+        <span id="pedal-sampler-status" class="piano-engine-badge is-${escapeHtml(st.state)}">
+          <span class="piano-engine-dot" aria-hidden="true"></span>
+          <span id="pedal-sampler-status-text">${escapeHtml(st.label)}</span>
+          ${st.modeLabel ? `<span id="pedal-sampler-mode" class="sampler-mode-tag">${escapeHtml(st.modeLabel)}</span>` : ''}
+        </span>
+      </div>
+    `;
+
     return `
       <div class="virtual-pedals-deck" id="virtual-brass-pedals" role="group" aria-label="Cụm 4 bàn đạp đồng tương tác">
+        ${pedDeckHeaderHtml}
         <div class="virtual-pedals-rail">${itemsHtml}</div>
       </div>
     `;
@@ -2230,7 +2247,6 @@ export class MusicTrainer {
     if (!status) return;
     const badge = this.root.querySelector('#piano-engine-badge');
     const txt = this.root.querySelector('#piano-engine-badge-text');
-    if (!badge || !txt) return;
     const isSynthetic = this.pianoConfig.timbre === 'rhodes' || this.pianoConfig.timbre === 'pad';
     const label = isSynthetic
       ? this.pianoConfig.timbre === 'rhodes'
@@ -2238,8 +2254,21 @@ export class MusicTrainer {
         : 'Soft Pad Synth'
       : status.label;
     const cls = isSynthetic ? 'ready' : status.state;
-    badge.className = `piano-engine-badge is-${cls}`;
-    txt.textContent = label;
+    if (badge && txt) {
+      badge.className = `piano-engine-badge is-${cls}`;
+      txt.textContent = label;
+    }
+
+    const pedBadge = this.root.querySelector('#pedal-sampler-status');
+    const pedTxt = this.root.querySelector('#pedal-sampler-status-text');
+    const pedMode = this.root.querySelector('#pedal-sampler-mode');
+    if (pedBadge && pedTxt) {
+      pedBadge.className = `piano-engine-badge is-${status.state}`;
+      pedTxt.textContent = status.label;
+      if (pedMode) {
+        pedMode.textContent = status.modeLabel || '';
+      }
+    }
   }
 
   _syncVirtualPedalsUI(states = null) {
@@ -3847,7 +3876,7 @@ export class MusicTrainer {
     this._clearEarTimers();
     this.audio.unlockSync();
 
-    const timbre = this.pianoConfig.timbre || 'grand';
+    const timbre = this.pianoConfig.timbre || 'u4_felt';
     const playTarget = () => {
       if (q.mode === 'interval') {
         if (style === 'block') {

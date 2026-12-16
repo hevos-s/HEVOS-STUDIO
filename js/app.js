@@ -18,7 +18,7 @@ import {
   pcToNoteName,
   shouldPreferFlats,
   snapMidiToScale,
-} from './theory.js?v=44';
+} from './theory.js?v=45';
 import {
   CHORD_STYLES,
   CHORD_TIMBRES,
@@ -26,27 +26,27 @@ import {
   MELODY_TIMBRES,
   audioEngine,
   materializeAccompanimentToNotes,
-} from './audioEngine.js?v=44';
+} from './audioEngine.js?v=45';
 import {
   VocalCapture,
   drawVocalWaveform,
   getDefaultMicGain,
   transcribeAudioBufferToMidi,
-} from './pitchToMidi.js?v=44';
-import { PianoRoll } from './pianoRoll.js?v=44';
-import { downloadMidiFile } from './midiExport.js?v=44';
-import { encodeAudioBufferByFormat } from './audioEncode.js?v=44';
-import { MusicTrainer } from './musicTrainer.js?v=44';
-import { VocalStudio } from './vocalStudio.js?v=44';
-import { ArrangementStudio } from './arrangementStudio.js?v=44';
-import { createAmbientScene } from './ambientScene.js?v=44';
-import { midiController } from './midiController.js?v=44';
+} from './pitchToMidi.js?v=45';
+import { PianoRoll } from './pianoRoll.js?v=45';
+import { downloadMidiFile } from './midiExport.js?v=45';
+import { encodeAudioBufferByFormat } from './audioEncode.js?v=45';
+import { MusicTrainer } from './musicTrainer.js?v=45';
+import { VocalStudio } from './vocalStudio.js?v=45';
+import { ArrangementStudio } from './arrangementStudio.js?v=45';
+import { createAmbientScene } from './ambientScene.js?v=45';
+import { midiController } from './midiController.js?v=45';
 import {
   StepSequencerUI,
   createDefaultDrumGrid,
   cloneDrumGrid,
   getSeqPresetById,
-} from './stepSequencer.js?v=44';
+} from './stepSequencer.js?v=45';
 
 const STORAGE_KEY = 'melosketch_projects_v1';
 
@@ -1988,6 +1988,9 @@ function setAppSection(section) {
   }
 
   if (target === 'studio') {
+    if (state.chordTimbre === 'u4_felt' || state.chordTimbre === 'grand_sampled') {
+      audioEngine.ensurePianoLoaded();
+    }
     if (pianoRoll) pianoRoll.resize();
     requestAnimationFrame(() => {
       if (pianoRoll) pianoRoll.resize();
@@ -3343,6 +3346,7 @@ function init() {
   renderSavedProjectsLists();
   syncPianoRoll();
   syncAudioEngine();
+  audioEngine.ensurePianoLoaded();
   bindEvents();
 
   // Vẽ đường giữa ban đầu cho waveform trống

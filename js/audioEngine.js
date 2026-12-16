@@ -3,9 +3,9 @@
 // 4 kiểu đệm, Nhịp trống, Giai điệu, Giọng thu nháp, Mixer 4 kênh & Xuất Audio
 // ============================================================================
 
-import { buildBarChordEvents, midiToToneNote } from './theory.js?v=44';
-import { getSeqPresetById } from './stepSequencer.js?v=44';
-import { pianoEngine } from './pianoEngine.js?v=44';
+import { buildBarChordEvents, midiToToneNote } from './theory.js?v=45';
+import { getSeqPresetById } from './stepSequencer.js?v=45';
+import { pianoEngine } from './pianoEngine.js?v=45';
 
 const getToneContext = (Tone) =>
   Tone && typeof Tone.getContext === 'function' ? Tone.getContext() : Tone?.context;
@@ -749,7 +749,6 @@ class AudioEngine {
     this.melodySynths = {};
     this.drums = {};
     this.countInSynth = null;
-    this.trainerPiano = null;
     this.trainerSynths = {};
     this.trainerTimbre = 'u4_felt';
     this._heldTrainerMidis = new Set();
@@ -976,7 +975,7 @@ class AudioEngine {
     this.masterLoudnessGain = new Tone.Gain(1.0).connect(this.masterComp);
     this.masterWarmFilter = new Tone.Filter({
       type: 'lowpass',
-      frequency: 4800,
+      frequency: 5400,
       rolloff: -12,
       Q: 0.7,
     }).connect(this.masterLoudnessGain);
@@ -1049,11 +1048,12 @@ class AudioEngine {
       volume: -10,
     }).connect(this.masterBus);
 
-    // Nối động cơ Piano cơ thu thật (Salamander + U4 Felt I) vào Master & Kênh Hợp âm
+    // Nối động cơ Piano cơ thu thật (Single Tone.Sampler ./assets/samples/piano/) vào Master & Kênh Hợp âm
     pianoEngine.init(Tone, {
       trainerDest: this.masterBus,
       studioDest: this.channels.chords,
     });
+    pianoEngine.preload();
 
     // Khởi tạo sẵn 2 tiếng mặc định
     if (!this._isSampledChordTimbre(this.state.chordTimbre)) {
@@ -1186,24 +1186,9 @@ class AudioEngine {
   }
 
   _ensureTrainerSynths() {
-    if (this.trainerPiano) return;
+    if (this.trainerWrongSynth && this.trainerClickSynth) return;
     const Tone = window.Tone;
     if (!Tone || !this.masterBus) return;
-
-    const filter = new Tone.Filter(2800, 'lowpass');
-    const revSend = new Tone.Gain(0.22).connect(this.reverbSend);
-    this.trainerPiano = new Tone.PolySynth(Tone.Synth, {
-      volume: -13,
-      oscillator: {
-        type: 'custom',
-        partials: [1, 0.42, 0.2, 0.09, 0.04],
-      },
-      envelope: { attack: 0.015, decay: 1.4, sustain: 0.14, release: 0.65 },
-    });
-    this.trainerPiano.maxPolyphony = 12;
-    this.trainerPiano.connect(filter);
-    filter.connect(this.masterBus);
-    filter.connect(revSend);
 
     this.trainerWrongSynth = new Tone.Synth({
       oscillator: { type: 'triangle' },
@@ -1256,6 +1241,7 @@ class AudioEngine {
 
   ensurePianoLoaded() {
     if (typeof window !== 'undefined' && window.Tone) {
+      this._configurePreferredContext();
       if (this.initialized) {
         pianoEngine.init(window.Tone, {
           trainerDest: this.masterBus,
@@ -2845,6 +2831,9 @@ class AudioEngine {
     this.unlockSync();
     await this.ensureReady();
     this._ensureTrainerSynths();
+    if (!pianoEngine.isLoaded()) {
+      await pianoEngine.preload();
+    }
     const t = this._nextSafeTime('trainer', getToneNow(window.Tone) + 0.005);
     const dur = Number.isFinite(duration) ? Math.max(0.05, duration) : 0.65;
     const vel = Number.isFinite(velocity) ? Math.max(0.1, Math.min(0.95, velocity)) : 0.82;
@@ -2882,11 +2871,6 @@ class AudioEngine {
     this._heldTrainerMidis.clear();
     this._activeTrainerNotes.clear();
     pianoEngine.releaseAll();
-    if (this.trainerPiano) {
-      try {
-        this.trainerPiano.releaseAll();
-      } catch (_) {}
-    }
     Object.values(this.trainerSynths || {}).forEach((s) => {
       try {
         s.releaseAll();
@@ -2905,6 +2889,9 @@ class AudioEngine {
       await this.ensureReady();
     }
     const useTimbre = timbreId || this.trainerTimbre || 'u4_felt';
+    if (this._isSampledTrainerTimbre(useTimbre) && !pianoEngine.isLoaded()) {
+      await pianoEngine.preload();
+    }
     const t = this._nextSafeTime('trainer', getToneNow(window.Tone) + 0.004);
 
     if (this._isSampledTrainerTimbre(useTimbre)) {
@@ -2920,7 +2907,7 @@ class AudioEngine {
           try { prevSynth?.triggerRelease(midiToToneNote(rounded), t); } catch (_) {}
         }
       }
-      pianoEngine.noteOn(rounded, vel, t);
+      pianoEngine.triggerAttack(rounded, vel, t);
       this._activeTrainerNotes.set(rounded, useTimbre);
       return;
     }
@@ -2937,7 +2924,7 @@ class AudioEngine {
       if (this._activeTrainerNotes.has(rounded)) {
         const prevTimbre = this._activeTrainerNotes.get(rounded);
         if (this._isSampledTrainerTimbre(prevTimbre)) {
-          pianoEngine.noteOff(rounded, t);
+          pianoEngine.triggerRelease(rounded, t);
         } else {
           const prevSynth = this._getTrainerSynth(prevTimbre);
           try { prevSynth?.triggerRelease(noteName, t); } catch (_) {}
@@ -2959,7 +2946,7 @@ class AudioEngine {
     const t = this._nextSafeTime('trainer', getToneNow(window.Tone) + 0.004);
 
     if (this._isSampledTrainerTimbre(timbre)) {
-      pianoEngine.noteOff(rounded, t);
+      pianoEngine.triggerRelease(rounded, t);
       return;
     }
     const synth = this._getTrainerSynth(timbre);
@@ -2980,6 +2967,9 @@ class AudioEngine {
     const baseNow = getToneNow(window.Tone) + 0.006;
 
     if (this._isSampledTrainerTimbre(useTimbre)) {
+      if (!pianoEngine.isLoaded()) {
+        await pianoEngine.preload();
+      }
       midis.forEach((m, idx) => {
         if (!Number.isFinite(m)) return;
         const t = this._nextSafeTime('trainer', baseNow + idx * 0.018);
@@ -3063,6 +3053,7 @@ class AudioEngine {
     drumGain,
     cTimbre,
     mTimbre,
+    pianoSamples = null,
   }) {
     const chunkStartBeat = chunkStartBar * 4;
     const chunkEndBeat = chunkEndBar * 4;
@@ -3090,9 +3081,9 @@ class AudioEngine {
 
       const staticCutoff =
         cTimbre === 'u4_felt'
-          ? 2150
+          ? 1850
           : cTimbre === 'grand_sampled'
-            ? 3800
+            ? 5200
             : cTimbre === 'modern_piano'
               ? 1650
               : cTimbre === 'piano'
@@ -3108,13 +3099,30 @@ class AudioEngine {
       if (cTimbre === 'u4_felt') {
         const feltShelf = offline.createBiquadFilter();
         feltShelf.type = 'lowshelf';
-        feltShelf.frequency.value = 260;
-        feltShelf.gain.value = 2.5;
+        feltShelf.frequency.value = 250;
+        feltShelf.gain.value = 3.0;
         chordFilter.connect(feltShelf);
         feltShelf.connect(chChords);
       } else {
         chordFilter.connect(chChords);
       }
+
+      const useSampledChord =
+        (cTimbre === 'u4_felt' || cTimbre === 'grand_sampled') &&
+        Array.isArray(pianoSamples) &&
+        pianoSamples.length > 0;
+      const findNearestSample = (midi) => {
+        let best = pianoSamples[0];
+        let bestDist = Math.abs(best.midi - midi);
+        for (let idx = 1; idx < pianoSamples.length; idx++) {
+          const d = Math.abs(pianoSamples[idx].midi - midi);
+          if (d < bestDist) {
+            best = pianoSamples[idx];
+            bestDist = d;
+          }
+        }
+        return best;
+      };
 
       const makeWave = (partials) => {
         const real = new Float32Array(partials.length + 1);
@@ -3124,8 +3132,6 @@ class AudioEngine {
         });
         return offline.createPeriodicWave(real, imag);
       };
-      const u4FeltWave = cTimbre === 'u4_felt' ? makeWave([1, 0.42, 0.16, 0.05, 0.015]) : null;
-      const grandSampledWave = cTimbre === 'grand_sampled' ? makeWave([1, 0.54, 0.28, 0.14, 0.06, 0.025]) : null;
       const modernPianoWave = cTimbre === 'modern_piano' ? makeWave([1, 0.56, 0.22, 0.08, 0.025, 0.008]) : null;
       const pianoWave = cTimbre === 'piano' ? makeWave([1, 0.45, 0.22, 0.1, 0.045, 0.018]) : null;
       const guitarWave = cTimbre === 'guitar' ? makeWave([1, 0.68, 0.44, 0.28, 0.16, 0.08, 0.035]) : null;
@@ -3134,12 +3140,34 @@ class AudioEngine {
         if (ev.startBeat < chunkStartBeat || ev.startBeat >= chunkEndBeat) return;
         const start = Math.max(0, ev.startBeat * beatSec - chunkStartSec);
         const rawDur = Math.max(0.06, ev.durationBeat * beatSec);
-        const end = Math.min(renderDurSec - 0.005, start + rawDur + (cTimbre === 'pad' ? 0.35 : 0.18));
+        const end = Math.min(renderDurSec - 0.005, start + rawDur + (cTimbre === 'pad' ? 0.35 : 0.28));
         if (end <= start + 0.02) return;
         const dur = Math.min(rawDur, end - start);
+        const isBass = ev.role === 'bass';
+
+        // Hợp âm thu thật: render trực tiếp bằng 21 file mẫu Salamander ./assets/samples/piano/
+        if (!isBass && useSampledChord) {
+          const nearest = findNearestSample(ev.midi);
+          const src = offline.createBufferSource();
+          src.buffer = nearest.buffer;
+          src.playbackRate.setValueAtTime(Math.pow(2, (ev.midi - nearest.midi) / 12), start);
+
+          const env = offline.createGain();
+          const peak = Math.max(0.03, Math.min(0.42, ev.velocity * 0.34));
+          const releaseStart = Math.max(start + 0.02, Math.min(end - 0.02, start + dur));
+          env.gain.setValueAtTime(0.0001, start);
+          env.gain.linearRampToValueAtTime(peak, Math.min(releaseStart, start + 0.005));
+          env.gain.setValueAtTime(peak, releaseStart);
+          env.gain.exponentialRampToValueAtTime(0.0002, end);
+
+          src.connect(env);
+          env.connect(chordFilter);
+          src.start(start);
+          src.stop(end + 0.02);
+          return;
+        }
 
         const freq = midiToHz(ev.midi);
-        const isBass = ev.role === 'bass';
         const osc = offline.createOscillator();
         const sub = offline.createOscillator();
         const env = offline.createGain();
@@ -3167,14 +3195,6 @@ class AudioEngine {
           osc.detune.setValueAtTime(cTimbre === 'dark_brass' ? -10 : -6, start);
           sub.type = cTimbre === 'dark_brass' ? 'sawtooth' : 'square';
           sub.detune.setValueAtTime(cTimbre === 'dark_brass' ? 10 : 6, start);
-          sub.frequency.setValueAtTime(freq, start);
-        } else if (cTimbre === 'u4_felt') {
-          osc.setPeriodicWave(u4FeltWave);
-          sub.type = 'sine';
-          sub.frequency.setValueAtTime(freq * 0.5, start);
-        } else if (cTimbre === 'grand_sampled') {
-          osc.setPeriodicWave(grandSampledWave);
-          sub.type = 'sine';
           sub.frequency.setValueAtTime(freq, start);
         } else if (cTimbre === 'modern_piano') {
           osc.setPeriodicWave(modernPianoWave);
@@ -3204,7 +3224,7 @@ class AudioEngine {
           0.02,
           ev.velocity * (isBass ? 0.22 : cTimbre === 'dark_brass' || cTimbre === 'stage_pluck' ? 0.11 : 0.12)
         );
-        const atk = !isBass && cTimbre === 'pad' ? 0.18 : !isBass && cTimbre === 'u4_felt' ? 0.018 : 0.015;
+        const atk = !isBass && cTimbre === 'pad' ? 0.18 : 0.015;
         env.gain.setValueAtTime(0.0001, start);
         env.gain.linearRampToValueAtTime(peak, Math.min(end - 0.02, start + atk));
         const midRatio = cTimbre === 'stage_pluck' ? 0.16 : cTimbre === 'dark_brass' ? 0.48 : 0.36;
@@ -3539,6 +3559,22 @@ class AudioEngine {
     const cTimbre = cfg.chordTimbre || 'rhodes';
     const mTimbre = cfg.melodyTimbre || 'bell';
 
+    // Nếu chọn U4 Felt Piano / Grand Piano (Thu thật), nạp đủ 21 mẫu Salamander cục bộ để xuất WAV chuẩn 100%
+    let pianoSamples = null;
+    if (this._isSampledChordTimbre(cTimbre)) {
+      if (typeof window !== 'undefined' && window.Tone) {
+        pianoEngine.init(window.Tone, {
+          trainerDest: this.masterBus,
+          studioDest: this.channels?.chords || null,
+        });
+      }
+      await pianoEngine.preload();
+      if (!pianoEngine.isLoaded()) {
+        throw new Error(pianoEngine.lastError || 'Chưa nạp được 21 mẫu Piano thu thật trong ./assets/samples/piano/');
+      }
+      pianoSamples = pianoEngine.getDecodedSampleList();
+    }
+
     const rawBuf =
       typeof AudioBuffer === 'function'
         ? new AudioBuffer({ numberOfChannels: 2, length: totalFrames, sampleRate: sr })
@@ -3565,6 +3601,7 @@ class AudioEngine {
         drumGain,
         cTimbre,
         mTimbre,
+        pianoSamples,
       });
 
       const offsetFrame = Math.round(startBar * 4 * beatSec * sr);
@@ -3600,7 +3637,7 @@ class AudioEngine {
 
     const warmFilter = masterOffline.createBiquadFilter();
     warmFilter.type = 'lowpass';
-    warmFilter.frequency.value = 4800;
+    warmFilter.frequency.value = 5400;
     warmFilter.Q.value = 0.7;
     warmFilter.connect(masterComp);
 

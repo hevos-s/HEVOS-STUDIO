@@ -1,16 +1,12 @@
 // ============================================================================
-// pianoEngine.js — Động cơ Piano Cơ Thu Thật (Salamander Grand Piano + U4 Felt I)
-// Dùng chung bộ mẫu AudioBuffer cho cả Phòng tập Tự do 88 phím & Sáng tác Beat
-// Bảo toàn Headroom phòng thu (Sampler -11 dB -> Felt EQ -> LPF -> Master Limiter -2.5 dBFS)
+// pianoEngine.js — Động cơ Piano Cơ Thu Thật (Single Tone.Sampler từ ./assets/samples/piano/)
+// Tuyệt đối KHÔNG dùng fallback PolySynth điện tử; dùng chung 1 singleton cho toàn bộ web.
+// Bảo toàn Headroom phòng thu (Sampler -11 dB -> Felt EQ -> LPF -> Limiter -2.5 dBFS)
 // ============================================================================
 
-const SALAMANDER_BASE_URL = 'https://tonejs.github.io/audio/salamander/';
+export const PIANO_SAMPLE_BASE_URL = './assets/samples/piano/';
 
-const SALAMANDER_URLS = {
-  A0: 'A0.mp3',
-  C1: 'C1.mp3',
-  'D#1': 'Ds1.mp3',
-  'F#1': 'Fs1.mp3',
+export const PIANO_SAMPLE_URLS = {
   A1: 'A1.mp3',
   C2: 'C2.mp3',
   'D#2': 'Ds2.mp3',
@@ -31,14 +27,34 @@ const SALAMANDER_URLS = {
   C6: 'C6.mp3',
   'D#6': 'Ds6.mp3',
   'F#6': 'Fs6.mp3',
-  A6: 'A6.mp3',
   C7: 'C7.mp3',
-  'D#7': 'Ds7.mp3',
-  'F#7': 'Fs7.mp3',
-  A7: 'A7.mp3',
-  C8: 'C8.mp3',
 };
 
+export const PIANO_SAMPLE_MIDI_MAP = {
+  A1: 33,
+  C2: 36,
+  'D#2': 39,
+  'F#2': 42,
+  A2: 45,
+  C3: 48,
+  'D#3': 51,
+  'F#3': 54,
+  A3: 57,
+  C4: 60,
+  'D#4': 63,
+  'F#4': 66,
+  A4: 69,
+  C5: 72,
+  'D#5': 75,
+  'F#5': 78,
+  A5: 81,
+  C6: 84,
+  'D#6': 87,
+  'F#6': 90,
+  C7: 96,
+};
+
+const EXPECTED_SAMPLE_COUNT = Object.keys(PIANO_SAMPLE_URLS).length; // 21 mẫu
 const NOTE_NAMES_SHARP = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 
 function clampMidi(midi) {
@@ -56,7 +72,7 @@ function midiToHzWithCents(midi, detuneCents = 0) {
   return 440 * Math.pow(2, (midi + detuneCents / 100 - 69) / 12);
 }
 
-// Hash tất định tạo độ lệch cao độ siêu nhỏ (±cents) ổn định cho từng phím khi tăng Condition -> Worn
+// Hash tất định tạo độ lệch cao độ siêu nhỏ (±cents) ổn định cho từng phím khi kéo Condition -> Worn
 function deterministicKeyHash(midi) {
   const x = Math.sin(midi * 12.9898 + 78.233) * 43758.5453;
   return (x - Math.floor(x)) * 2 - 1; // [-1, +1]
@@ -71,19 +87,23 @@ export class PianoEngine {
     this.trainerDest = null;
     this.studioDest = null;
 
-    this.statusState = 'idle'; // 'idle' | 'loading' | 'ready' | 'fallback'
+    this.statusState = 'idle'; // 'idle' | 'loading' | 'ready' | 'error'
     this.lastError = null;
     this._statusListeners = new Set();
 
-    // Shared Salamander decoded AudioBuffers map ({ A0: AudioBuffer, ... })
-    this._sharedAudioBuffers = null;
+    // Singleton Tone.Sampler + 1 chuỗi xử lý âm sắc chung định tuyến 2 ngõ ra
+    this.sampler = null;
+    this.chain = null;
+    this.trainerSendGain = null;
+    this.studioSendGain = null;
+    this.activeRoute = 'trainer'; // 'trainer' | 'studio'
+    this.studioMode = 'u4_felt';
     this._loadPromise = null;
-    this._toneBuffersHolder = null;
 
-    // Trạng thái 4 thông số & 4 bàn đạp cho Phòng Đàn 88 phím
+    // Trạng thái 3 thông số & 4 bàn đạp cho Phòng Đàn 88 phím
     this.params = {
       dynamics: 55, // 0..100
-      reverb: 32,   // 0..100
+      reverb: 28,   // ~28% mặc định cho tiếng vang ấm U4 Felt I
       condition: 20, // 0 (Mint) .. 100 (Worn)
     };
     this.pedalState = {
@@ -92,43 +112,88 @@ export class PianoEngine {
       sustain: false,
     };
 
-    // Trainer audio chain
-    this.trainerChain = null;
+    // Theo dõi giọng đang phát chống treo nốt & quá tải polyphony
     this._activeTrainerVoices = []; // [{ midi, pitchArg, pressedAt }]
     this._activeTrainerByMidi = new Map();
+    this._activeStudioVoices = []; // [{ midi, pitchArg, releaseAt }]
     this._isMidiHeldCheck = null;
     this._lastTrainerTime = 0;
-    this._lastNoiseTime = 0;
-
-    // Studio audio chain (chia sẻ chung bộ mẫu đã giải mã)
-    this.studioChain = null;
-    this.studioMode = 'u4_felt';
-    this._activeStudioVoices = []; // [{ midi, pitchArg, releaseAt }]
     this._lastStudioTime = 0;
+    this._lastNoiseTime = 0;
+  }
+
+  isLoaded() {
+    return Boolean(this.sampler && this.sampler.loaded === true && this.statusState === 'ready');
+  }
+
+  getLoadedSampleCount() {
+    if (!this.sampler || !this.sampler._buffers) return 0;
+    let count = 0;
+    Object.values(PIANO_SAMPLE_MIDI_MAP).forEach((midi) => {
+      try {
+        if (this.sampler._buffers.has(midi)) {
+          const tb = this.sampler._buffers.get(midi);
+          const raw = tb && typeof tb.get === 'function' ? tb.get() : tb;
+          if (raw) count += 1;
+        }
+      } catch (_) {}
+    });
+    return count;
+  }
+
+  getDecodedSampleList() {
+    if (!this.sampler || !this.sampler._buffers) return [];
+    const list = [];
+    Object.entries(PIANO_SAMPLE_MIDI_MAP).forEach(([noteKey, midi]) => {
+      try {
+        if (this.sampler._buffers.has(midi)) {
+          const tb = this.sampler._buffers.get(midi);
+          const raw = tb && typeof tb.get === 'function' ? tb.get() : tb;
+          if (raw && typeof raw.getChannelData === 'function') {
+            list.push({ midi, noteKey, buffer: raw });
+          }
+        }
+      } catch (_) {}
+    });
+    return list.sort((a, b) => a.midi - b.midi);
   }
 
   getStatus() {
-    if (this.statusState === 'ready') {
+    if (this.isLoaded()) {
+      const count = this.getLoadedSampleCount() || EXPECTED_SAMPLE_COUNT;
       return {
         state: 'ready',
-        label: this.pedalState.felt ? 'U4 Felt Piano Sẵn Sàng' : 'Grand Piano Sẵn Sàng',
+        loaded: true,
+        count,
+        modeLabel: this.pedalState.felt ? 'U4 Felt I · 1850Hz' : 'Grand Piano Cơ · 5200Hz',
+        label: `Sampler Đàn Cơ: Sẵn sàng (${count} mẫu)`,
+      };
+    }
+    if (this.statusState === 'error') {
+      return {
+        state: 'error',
+        loaded: false,
+        count: 0,
+        error: this.lastError || 'Không thể nạp bộ mẫu Piano cơ',
+        modeLabel: 'Lỗi nạp mẫu',
+        label: `Lỗi nạp Sampler Đàn Cơ${this.lastError ? `: ${this.lastError}` : ''}`,
       };
     }
     if (this.statusState === 'loading') {
       return {
         state: 'loading',
-        label: 'Đang nạp tiếng đàn cơ...',
-      };
-    }
-    if (this.statusState === 'fallback') {
-      return {
-        state: 'fallback',
-        label: 'Chế độ Đàn dự phòng (Offline)',
+        loaded: false,
+        count: 0,
+        modeLabel: this.pedalState.felt ? 'U4 Felt I' : 'Grand Piano Cơ',
+        label: 'Đang nạp Sampler Đàn Cơ...',
       };
     }
     return {
       state: 'idle',
-      label: 'Đang chuẩn bị đàn cơ...',
+      loaded: false,
+      count: 0,
+      modeLabel: this.pedalState.felt ? 'U4 Felt I' : 'Grand Piano Cơ',
+      label: 'Đang chuẩn bị Sampler Đàn Cơ...',
     };
   }
 
@@ -152,17 +217,99 @@ export class PianoEngine {
     });
   }
 
+  _disposeChainAndSampler() {
+    if (this.sampler) {
+      try { this.sampler.releaseAll(); } catch (_) {}
+      try { this.sampler.disconnect(); } catch (_) {}
+      try { this.sampler.dispose(); } catch (_) {}
+      this.sampler = null;
+    }
+    if (this.chain) {
+      Object.values(this.chain).forEach((node) => {
+        if (node && typeof node.dispose === 'function') {
+          try { node.disconnect(); } catch (_) {}
+          try { node.dispose(); } catch (_) {}
+        }
+      });
+      this.chain = null;
+    }
+    if (this.trainerSendGain) {
+      try { this.trainerSendGain.disconnect(); } catch (_) {}
+      try { this.trainerSendGain.dispose(); } catch (_) {}
+      this.trainerSendGain = null;
+    }
+    if (this.studioSendGain) {
+      try { this.studioSendGain.disconnect(); } catch (_) {}
+      try { this.studioSendGain.dispose(); } catch (_) {}
+      this.studioSendGain = null;
+    }
+    this._activeTrainerVoices = [];
+    this._activeTrainerByMidi.clear();
+    this._activeStudioVoices = [];
+  }
+
   init(Tone, { trainerDest = null, studioDest = null } = {}) {
     if (!Tone) return;
     this.Tone = Tone;
-    if (trainerDest) this.trainerDest = trainerDest;
-    if (studioDest) this.studioDest = studioDest;
 
-    if (this.trainerDest && !this.trainerChain) {
-      this._buildTrainerChain();
+    const targetCtx =
+      (trainerDest && trainerDest.context) ||
+      (studioDest && studioDest.context) ||
+      (typeof Tone.getContext === 'function' ? Tone.getContext() : Tone.context);
+    const currentCtx = this.trainerSendGain && this.trainerSendGain.context;
+
+    // Nếu AudioContext đã chuyển (vd: Desktop playback Context mới) -> chuyển toàn bộ chuỗi & AudioBuffer sang Context mới
+    if (currentCtx && targetCtx && currentCtx !== targetCtx) {
+      const cachedBuffers = this.getDecodedSampleList();
+      this._disposeChainAndSampler();
+      this.trainerDest = trainerDest;
+      this.studioDest = studioDest;
+      this._buildSharedChain();
+      if (cachedBuffers.length === EXPECTED_SAMPLE_COUNT) {
+        const urlsMap = {};
+        cachedBuffers.forEach((item) => {
+          urlsMap[item.noteKey] = item.buffer;
+        });
+        this.sampler = new Tone.Sampler({
+          urls: urlsMap,
+          release: 0.28,
+          attack: 0.005,
+          volume: -11,
+        });
+        if (this.chain?.feltEq) {
+          this.sampler.connect(this.chain.feltEq);
+        }
+        this.statusState = 'ready';
+        this.lastError = null;
+        this._notifyStatus();
+      } else {
+        this._loadPromise = null;
+        this.statusState = 'idle';
+      }
+      return;
     }
-    if (this.studioDest && !this.studioChain) {
-      this._buildStudioChain();
+
+    if (trainerDest) {
+      this.trainerDest = trainerDest;
+      if (this.trainerSendGain) {
+        try {
+          this.trainerSendGain.disconnect();
+        } catch (_) {}
+        this.trainerSendGain.connect(this.trainerDest);
+      }
+    }
+    if (studioDest) {
+      this.studioDest = studioDest;
+      if (this.studioSendGain) {
+        try {
+          this.studioSendGain.disconnect();
+        } catch (_) {}
+        this.studioSendGain.connect(this.studioDest);
+      }
+    }
+
+    if (!this.chain) {
+      this._buildSharedChain();
     }
   }
 
@@ -185,21 +332,21 @@ export class PianoEngine {
     return next;
   }
 
-  _createAcousticChain(destNode, { defaultFelt = true, defaultReverb = 0.14 } = {}) {
+  _buildSharedChain() {
     const Tone = this.Tone;
-    if (!Tone || !destNode) return null;
+    if (!Tone || this.chain) return;
 
     const feltEq = new Tone.EQ3({
-      lowFrequency: 260,
+      lowFrequency: 250,
       highFrequency: 3500,
-      low: defaultFelt ? 2.5 : 0.4,
+      low: this.pedalState.felt ? 3.0 : 0.3,
       mid: 0,
-      high: defaultFelt ? -2.5 : 0,
+      high: this.pedalState.felt ? -3.0 : 0,
     });
 
     const warmFilter = new Tone.Filter({
       type: 'lowpass',
-      frequency: defaultFelt ? 2250 : 4800,
+      frequency: this.pedalState.felt ? 1850 : 5200,
       rolloff: -12,
       Q: 0.7,
     });
@@ -211,24 +358,15 @@ export class PianoEngine {
       dampening: 2400,
       wet: 1.0,
     });
-    const reverbGain = new Tone.Gain(defaultReverb);
+    const reverbGain = new Tone.Gain(this._computeReverbGain());
     const outGain = new Tone.Gain(1.0);
 
-    // Fallback PolySynth phát ngay lập tức trong lúc tải mẫu hoặc khi offline
-    const fallbackSynth = new Tone.PolySynth(Tone.Synth, {
-      volume: -13,
-      oscillator: {
-        type: 'custom',
-        partials: [1, 0.45, 0.18, 0.07, 0.025],
-      },
-      envelope: {
-        attack: 0.015,
-        decay: 1.35,
-        sustain: 0.18,
-        release: 0.35,
-      },
-    });
-    fallbackSynth.maxPolyphony = 14;
+    // 2 ngõ ra độc lập từ chung 1 Tone.Sampler singleton
+    this.trainerSendGain = new Tone.Gain(this.activeRoute === 'trainer' ? 1 : 0);
+    this.studioSendGain = new Tone.Gain(this.activeRoute === 'studio' ? 1 : 0);
+
+    if (this.trainerDest) this.trainerSendGain.connect(this.trainerDest);
+    if (this.studioDest) this.studioSendGain.connect(this.studioDest);
 
     feltEq.connect(warmFilter);
     warmFilter.connect(dryGain);
@@ -237,16 +375,16 @@ export class PianoEngine {
     reverbHpf.connect(reverb);
     reverb.connect(reverbGain);
     reverbGain.connect(outGain);
-    outGain.connect(destNode);
 
-    fallbackSynth.connect(feltEq);
+    outGain.connect(this.trainerSendGain);
+    outGain.connect(this.studioSendGain);
 
-    // Mạch tiếng cơ học búa nỉ & nhả damper (chỉ tạo cho Trainer hoặc dùng khi cần)
+    // Tiếng cơ học búa nỉ (420 Hz) & tiếng nhả damper (320 Hz) — chỉ kích hoạt ở mức rất tinh tế
     const keyNoiseFilter = new Tone.Filter({ type: 'bandpass', frequency: 420, Q: 1.8 });
-    const keyNoiseGain = new Tone.Gain(0.028); // ~ -31 dB
+    const keyNoiseGain = new Tone.Gain(0.032);
     const keyNoiseSynth = new Tone.NoiseSynth({
       noise: { type: 'brown' },
-      envelope: { attack: 0.003, decay: 0.028, sustain: 0, release: 0.012 },
+      envelope: { attack: 0.003, decay: 0.03, sustain: 0, release: 0.012 },
       volume: -6,
     });
     keyNoiseSynth.connect(keyNoiseFilter);
@@ -254,7 +392,7 @@ export class PianoEngine {
     keyNoiseGain.connect(outGain);
 
     const damperNoiseFilter = new Tone.Filter({ type: 'bandpass', frequency: 320, Q: 1.4 });
-    const damperNoiseGain = new Tone.Gain(0.02); // ~ -34 dB
+    const damperNoiseGain = new Tone.Gain(0.02);
     const damperNoiseSynth = new Tone.NoiseSynth({
       noise: { type: 'pink' },
       envelope: { attack: 0.006, decay: 0.045, sustain: 0, release: 0.02 },
@@ -264,7 +402,7 @@ export class PianoEngine {
     damperNoiseFilter.connect(damperNoiseGain);
     damperNoiseGain.connect(outGain);
 
-    const chain = {
+    this.chain = {
       feltEq,
       warmFilter,
       dryGain,
@@ -272,8 +410,6 @@ export class PianoEngine {
       reverb,
       reverbGain,
       outGain,
-      fallbackSynth,
-      sampler: null,
       keyNoiseFilter,
       keyNoiseGain,
       keyNoiseSynth,
@@ -281,119 +417,104 @@ export class PianoEngine {
       damperNoiseSynth,
     };
 
-    if (this._sharedAudioBuffers) {
-      this._attachSamplerToChain(chain);
+    if (this.sampler) {
+      try {
+        this.sampler.disconnect();
+      } catch (_) {}
+      this.sampler.connect(this.chain.feltEq);
     }
 
-    return chain;
+    this._applyToneForRoute();
   }
 
-  _buildTrainerChain() {
-    if (!this.Tone || !this.trainerDest || this.trainerChain) return;
-    this.trainerChain = this._createAcousticChain(this.trainerDest, {
-      defaultFelt: this.pedalState.felt,
-      defaultReverb: this._computeReverbGain(),
-    });
-    this._syncTrainerChainTone();
-  }
-
-  _buildStudioChain() {
-    if (!this.Tone || !this.studioDest || this.studioChain) return;
-    const isFelt = this.studioMode !== 'grand_sampled';
-    this.studioChain = this._createAcousticChain(this.studioDest, {
-      defaultFelt: isFelt,
-      defaultReverb: 0.13,
-    });
-    this._syncStudioChainTone();
-  }
-
-  _attachSamplerToChain(chain) {
-    if (!chain || chain.sampler || !this.Tone || !this._sharedAudioBuffers) return;
-    try {
-      const sampler = new this.Tone.Sampler({
-        urls: this._sharedAudioBuffers,
-        release: 0.28,
-        attack: 0.005,
-        volume: -11,
-      });
-      sampler.connect(chain.feltEq);
-      chain.sampler = sampler;
-    } catch (err) {
-      console.warn('[HEVOS PianoEngine] Không thể gắn shared sampler:', err);
+  setRouting(route = 'trainer') {
+    const next = route === 'studio' ? 'studio' : 'trainer';
+    if (this.activeRoute !== next) {
+      this.activeRoute = next;
+      if (this.trainerSendGain) {
+        this.trainerSendGain.gain.value = next === 'trainer' ? 1 : 0;
+      }
+      if (this.studioSendGain) {
+        this.studioSendGain.gain.value = next === 'studio' ? 1 : 0;
+      }
     }
+    this._applyToneForRoute();
   }
 
   preload() {
     const Tone = this.Tone || (typeof window !== 'undefined' ? window.Tone : null);
-    if (!Tone) return Promise.resolve(false);
+    if (!Tone) {
+      this.statusState = 'error';
+      this.lastError = 'Tone.js chưa sẵn sàng';
+      this._notifyStatus();
+      return Promise.resolve(false);
+    }
     this.Tone = Tone;
+    if (!this.chain) {
+      this._buildSharedChain();
+    }
 
-    if (this.statusState === 'ready' && this._sharedAudioBuffers) {
-      if (this.trainerChain && !this.trainerChain.sampler) this._attachSamplerToChain(this.trainerChain);
-      if (this.studioChain && !this.studioChain.sampler) this._attachSamplerToChain(this.studioChain);
+    if (this.isLoaded()) {
       return Promise.resolve(true);
     }
 
     if (this._loadPromise) return this._loadPromise;
 
     this.statusState = 'loading';
+    this.lastError = null;
     this._notifyStatus();
 
     this._loadPromise = new Promise((resolve) => {
       let settled = false;
-      const finishFallback = (err) => {
+      const failLoad = (err) => {
         if (settled) return;
         settled = true;
-        this.lastError = err ? String(err.message || err) : 'unknown';
-        if (err) {
-          console.warn('[HEVOS PianoEngine] Nạp Salamander thất bại, dùng chế độ dự phòng:', err);
-        }
-        this.statusState = 'fallback';
+        this.lastError = err ? String(err.message || err) : 'Không tải được file mẫu';
+        this.statusState = 'error';
+        this._loadPromise = null; // Cho phép bấm thử tải lại nếu người dùng khôi phục mạng/file
+        console.error('[HEVOS PianoEngine] Lỗi nạp Tone.Sampler cục bộ:', err);
         this._notifyStatus();
         resolve(false);
       };
 
-      try {
-        const buffers = new Tone.ToneAudioBuffers({
-          urls: SALAMANDER_URLS,
-          baseUrl: SALAMANDER_BASE_URL,
-          onload: () => {
-            if (settled) return;
-            settled = true;
-            const map = {};
-            Object.keys(SALAMANDER_URLS).forEach((noteKey) => {
-              try {
-                const tb = buffers.get(noteKey);
-                const raw = tb && typeof tb.get === 'function' ? tb.get() : tb;
-                if (raw) map[noteKey] = raw;
-              } catch (_) {}
-            });
-            this._toneBuffersHolder = buffers;
-            if (Object.keys(map).length === 0) {
-              this.statusState = 'fallback';
-              this._notifyStatus();
-              resolve(false);
-              return;
-            }
-            this._sharedAudioBuffers = map;
-            if (this.trainerChain) this._attachSamplerToChain(this.trainerChain);
-            if (this.studioChain) this._attachSamplerToChain(this.studioChain);
-            this.statusState = 'ready';
-            this._notifyStatus();
-            resolve(true);
-          },
-          onerror: (err) => finishFallback(err),
-        });
+      const finishReady = () => {
+        if (settled) return;
+        if (!this.sampler || !this.sampler.loaded) {
+          failLoad(new Error('Sampler báo onload nhưng loaded=false'));
+          return;
+        }
+        settled = true;
+        this.statusState = 'ready';
+        this.lastError = null;
+        this._notifyStatus();
+        resolve(true);
+      };
 
-        // Phòng hờ timeout mạng quá lâu (25s) -> tự chuyển sang fallback êm ái
+      try {
+        this.sampler = new Tone.Sampler({
+          urls: PIANO_SAMPLE_URLS,
+          baseUrl: PIANO_SAMPLE_BASE_URL,
+          release: 0.28,
+          attack: 0.005,
+          volume: -11,
+          onload: () => finishReady(),
+          onerror: (err) => failLoad(err),
+        });
+        if (this.chain && this.chain.feltEq) {
+          this.sampler.connect(this.chain.feltEq);
+        }
+        if (this.sampler.loaded) {
+          finishReady();
+        }
+
+        // Timeout dự phòng 15s (cục bộ thường < 200ms)
         setTimeout(() => {
           if (!settled && this.statusState === 'loading') {
-            finishFallback(new Error('Sample load timeout'));
+            failLoad(new Error('Hết thời gian nạp mẫu ./assets/samples/piano/'));
           }
-        }, 25000);
-        void buffers;
+        }, 15000);
       } catch (err) {
-        finishFallback(err);
+        failLoad(err);
       }
     });
 
@@ -406,51 +527,50 @@ export class PianoEngine {
     return Math.min(0.42, revNorm * 0.36 + sustainBonus);
   }
 
-  _syncTrainerChainTone() {
-    const chain = this.trainerChain;
+  _applyToneForRoute() {
+    const chain = this.chain;
     if (!chain || !this.Tone) return;
-    const now = this._now();
+
+    if (this.activeRoute === 'studio') {
+      const isFelt = this.studioMode !== 'grand_sampled';
+      const targetCutoff = isFelt ? 1850 : 5200;
+      const targetRev = isFelt ? 0.11 : 0.09;
+      try {
+        chain.warmFilter.frequency.rampTo(targetCutoff, 0.025);
+        chain.feltEq.low.rampTo(isFelt ? 3.0 : 0.3, 0.025);
+        chain.feltEq.high.rampTo(isFelt ? -3.0 : 0, 0.025);
+        chain.reverbGain.gain.rampTo(targetRev, 0.025);
+      } catch (_) {
+        chain.warmFilter.frequency.value = targetCutoff;
+        chain.feltEq.low.value = isFelt ? 3.0 : 0.3;
+        chain.feltEq.high.value = isFelt ? -3.0 : 0;
+        chain.reverbGain.gain.value = targetRev;
+      }
+      return;
+    }
+
     const isFelt = Boolean(this.pedalState.felt);
     const isSoft = Boolean(this.pedalState.soft);
     const condNorm = Math.max(0, Math.min(1, Number(this.params.condition) / 100));
 
-    // Khi bật Felt: 1900–2600 Hz (hơi tối ấm hơn khi Worn); tắt Felt: 4800 Hz sáng rõ không rè
-    const feltBase = 2350 - condNorm * 280; // ~2290 Hz ở default condition=20
-    const baseCutoff = isFelt ? feltBase : 4800;
-    const targetCutoff = Math.max(1200, isSoft ? baseCutoff - 400 : baseCutoff);
+    // Tương phản rõ rệt: Felt ON = 1850 Hz (+3dB @ 250Hz) vs Felt OFF = 5200 Hz
+    const feltBase = 1850 - condNorm * 140; // ~1822 Hz ở default condition=20
+    const baseCutoff = isFelt ? feltBase : 5200;
+    const targetCutoff = Math.max(1150, isSoft ? baseCutoff - 400 : baseCutoff);
     const targetRev = this._computeReverbGain();
 
     try {
-      chain.warmFilter.frequency.rampTo(targetCutoff, 0.035);
-      chain.feltEq.low.rampTo(isFelt ? 2.5 : 0.4, 0.04);
-      chain.feltEq.high.rampTo(isFelt ? -2.5 : 0, 0.04);
-      chain.reverbGain.gain.rampTo(targetRev, 0.04);
-      // Tăng nhẹ tiếng búa cơ học khi Condition dần sang Worn
-      const noiseLevel = (isFelt ? 0.026 : 0.014) * (0.75 + condNorm * 0.9);
-      chain.keyNoiseGain.gain.rampTo(noiseLevel, 0.04);
-      void now;
+      chain.warmFilter.frequency.rampTo(targetCutoff, 0.025);
+      chain.feltEq.low.rampTo(isFelt ? 3.0 : 0.3, 0.025);
+      chain.feltEq.high.rampTo(isFelt ? -3.0 : 0, 0.025);
+      chain.reverbGain.gain.rampTo(targetRev, 0.03);
+      const noiseLevel = (isFelt ? 0.032 : 0.012) * (0.75 + condNorm * 0.9);
+      chain.keyNoiseGain.gain.rampTo(noiseLevel, 0.03);
     } catch (_) {
       chain.warmFilter.frequency.value = targetCutoff;
-      chain.feltEq.low.value = isFelt ? 2.5 : 0.4;
-      chain.feltEq.high.value = isFelt ? -2.5 : 0;
+      chain.feltEq.low.value = isFelt ? 3.0 : 0.3;
+      chain.feltEq.high.value = isFelt ? -3.0 : 0;
       chain.reverbGain.gain.value = targetRev;
-    }
-  }
-
-  _syncStudioChainTone() {
-    const chain = this.studioChain;
-    if (!chain || !this.Tone) return;
-    const isFelt = this.studioMode !== 'grand_sampled';
-    const targetCutoff = isFelt ? 2250 : 4650;
-    try {
-      chain.warmFilter.frequency.rampTo(targetCutoff, 0.035);
-      chain.feltEq.low.rampTo(isFelt ? 2.5 : 0.5, 0.04);
-      chain.feltEq.high.rampTo(isFelt ? -2.5 : 0, 0.04);
-      chain.reverbGain.gain.rampTo(isFelt ? 0.14 : 0.12, 0.04);
-    } catch (_) {
-      chain.warmFilter.frequency.value = targetCutoff;
-      chain.feltEq.low.value = isFelt ? 2.5 : 0.5;
-      chain.feltEq.high.value = isFelt ? -2.5 : 0;
     }
   }
 
@@ -468,7 +588,9 @@ export class PianoEngine {
     if (partial.condition !== undefined && Number.isFinite(Number(partial.condition))) {
       this.params.condition = Math.max(0, Math.min(100, Math.round(Number(partial.condition))));
     }
-    this._syncTrainerChainTone();
+    if (this.activeRoute === 'trainer') {
+      this._applyToneForRoute();
+    }
   }
 
   getPedalState() {
@@ -480,7 +602,9 @@ export class PianoEngine {
     if (partial.soft !== undefined) this.pedalState.soft = Boolean(partial.soft);
     if (partial.felt !== undefined) this.pedalState.felt = Boolean(partial.felt);
     if (partial.sustain !== undefined) this.pedalState.sustain = Boolean(partial.sustain);
-    this._syncTrainerChainTone();
+    if (this.activeRoute === 'trainer') {
+      this._applyToneForRoute();
+    }
     if (prevFelt !== this.pedalState.felt) {
       this._notifyStatus();
     }
@@ -493,7 +617,6 @@ export class PianoEngine {
   _shapeVelocity(rawVel, forTrainer = true) {
     const v = Math.max(0.05, Math.min(0.95, Number(rawVel) || 0.78));
     const dynNorm = forTrainer ? Math.max(0, Math.min(1, this.params.dynamics / 100)) : 0.52;
-    // Dynamics thấp (0) -> nén êm (v^0.55); cao (100) -> tương phản rộng (v^1.65)
     const gamma = 0.55 + dynNorm * 1.1;
     let shaped = Math.pow(v, gamma);
     if (forTrainer && this.pedalState.soft) {
@@ -508,7 +631,7 @@ export class PianoEngine {
     if (condNorm <= 0.01) {
       return { pitchArg: midiToToneNoteName(m), detuneCents: 0 };
     }
-    const detuneCents = deterministicKeyHash(m) * (condNorm * 6.5); // ±6.5 cents tại Worn 100%
+    const detuneCents = deterministicKeyHash(m) * (condNorm * 6.5);
     if (Math.abs(detuneCents) < 0.15) {
       return { pitchArg: midiToToneNoteName(m), detuneCents: 0 };
     }
@@ -517,19 +640,19 @@ export class PianoEngine {
   }
 
   _triggerKeyMechanicalNoise(vel, time) {
-    const chain = this.trainerChain;
+    const chain = this.chain;
     if (!chain || !chain.keyNoiseSynth) return;
     if (!this.pedalState.felt && this.params.condition < 15) return;
-    if (time - this._lastNoiseTime < 0.008) return; // Gộp 1 tiếng búa gọn khi bấm hợp âm đồng thời
+    if (time - this._lastNoiseTime < 0.008) return;
     this._lastNoiseTime = Math.max(time, this._lastNoiseTime + 0.004);
     const noiseVel = Math.max(0.12, Math.min(0.85, vel * 0.85));
     try {
-      chain.keyNoiseSynth.triggerAttackRelease(0.028, this._lastNoiseTime, noiseVel);
+      chain.keyNoiseSynth.triggerAttackRelease(0.03, this._lastNoiseTime, noiseVel);
     } catch (_) {}
   }
 
   triggerDamperReleaseNoise() {
-    const chain = this.trainerChain;
+    const chain = this.chain;
     if (!chain || !chain.damperNoiseSynth) return;
     const t = Math.max(this._now() + 0.004, this._lastNoiseTime + 0.006);
     this._lastNoiseTime = t;
@@ -542,18 +665,8 @@ export class PianoEngine {
     this._isMidiHeldCheck = typeof fn === 'function' ? fn : null;
   }
 
-  _getTrainerInstrument() {
-    if (!this.trainerChain) this._buildTrainerChain();
-    if (!this.trainerChain) return null;
-    if (this.trainerChain.sampler && this.statusState === 'ready') {
-      return this.trainerChain.sampler;
-    }
-    return this.trainerChain.fallbackSynth;
-  }
-
   _evictOldestTrainerVoiceIfNeeded(safeTime) {
-    if (this._activeTrainerVoices.length < MAX_TRAINER_VOICES) return;
-    // Ưu tiên thu hồi giọng đang ngân bởi Sustain (không còn giữ tay/Sostenuto)
+    if (this._activeTrainerVoices.length < MAX_TRAINER_VOICES || !this.sampler) return;
     let victimIdx = -1;
     if (this._isMidiHeldCheck) {
       victimIdx = this._activeTrainerVoices.findIndex((v) => !this._isMidiHeldCheck(v.midi));
@@ -566,25 +679,26 @@ export class PianoEngine {
       this._activeTrainerByMidi.delete(victim.midi);
     }
     try {
-      victim.inst?.triggerRelease(victim.pitchArg, safeTime);
+      this.sampler.triggerRelease(victim.pitchArg, safeTime);
     } catch (_) {}
   }
 
-  noteOn(midi, velocity = 0.82, requestedTime = null) {
-    const inst = this._getTrainerInstrument();
-    if (!inst) return;
-    if (this.statusState === 'idle') this.preload();
+  triggerAttack(midi, velocity = 0.82, requestedTime = null) {
+    if (!this.isLoaded()) {
+      this.preload();
+      return false;
+    }
+    this.setRouting('trainer');
 
     const m = clampMidi(midi);
     const vel = this._shapeVelocity(velocity, true);
     const safeTime = this._safeTime(requestedTime, 'trainer');
     const { pitchArg } = this._computePitchArg(m, true);
 
-    // Nếu cùng phím bấm lại nhanh dưới Sustain -> nhả giọng cũ nhẹ nhàng để tránh cộng pha rè
     if (this._activeTrainerByMidi.has(m)) {
       const prev = this._activeTrainerByMidi.get(m);
       try {
-        prev.inst?.triggerRelease(prev.pitchArg, safeTime);
+        this.sampler.triggerRelease(prev.pitchArg, safeTime);
       } catch (_) {}
       this._activeTrainerVoices = this._activeTrainerVoices.filter((v) => v !== prev);
       this._activeTrainerByMidi.delete(m);
@@ -593,31 +707,44 @@ export class PianoEngine {
     this._evictOldestTrainerVoiceIfNeeded(safeTime);
 
     try {
-      inst.triggerAttack(pitchArg, safeTime, vel);
-      const entry = { midi: m, pitchArg, inst, pressedAt: safeTime };
+      this.sampler.triggerAttack(pitchArg, safeTime, vel);
+      const entry = { midi: m, pitchArg, pressedAt: safeTime };
       this._activeTrainerVoices.push(entry);
       this._activeTrainerByMidi.set(m, entry);
       this._triggerKeyMechanicalNoise(vel, safeTime);
-    } catch (_) {}
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
-  noteOff(midi, requestedTime = null) {
+  noteOn(midi, velocity = 0.82, requestedTime = null) {
+    return this.triggerAttack(midi, velocity, requestedTime);
+  }
+
+  triggerRelease(midi, requestedTime = null) {
     const m = clampMidi(midi);
     const entry = this._activeTrainerByMidi.get(m);
-    if (!entry) return;
+    if (!entry || !this.sampler) return;
     this._activeTrainerByMidi.delete(m);
     this._activeTrainerVoices = this._activeTrainerVoices.filter((v) => v !== entry);
 
     const safeTime = this._safeTime(requestedTime, 'trainer');
     try {
-      entry.inst?.triggerRelease(entry.pitchArg, safeTime);
+      this.sampler.triggerRelease(entry.pitchArg, safeTime);
     } catch (_) {}
   }
 
+  noteOff(midi, requestedTime = null) {
+    return this.triggerRelease(midi, requestedTime);
+  }
+
   triggerAttackRelease(midi, durationSec = 0.65, requestedTime = null, velocity = 0.8) {
-    const inst = this._getTrainerInstrument();
-    if (!inst) return;
-    if (this.statusState === 'idle') this.preload();
+    if (!this.isLoaded()) {
+      this.preload();
+      return false;
+    }
+    this.setRouting('trainer');
 
     const m = clampMidi(midi);
     const dur = Number.isFinite(durationSec) ? Math.max(0.05, Math.min(6, durationSec)) : 0.65;
@@ -626,45 +753,42 @@ export class PianoEngine {
     const { pitchArg } = this._computePitchArg(m, true);
 
     try {
-      inst.triggerAttackRelease(pitchArg, dur, safeTime, vel);
+      this.sampler.triggerAttackRelease(pitchArg, dur, safeTime, vel);
       this._triggerKeyMechanicalNoise(vel, safeTime);
-    } catch (_) {}
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   releaseAll() {
     const t = this._safeTime(null, 'trainer');
-    this._activeTrainerVoices.forEach((entry) => {
+    if (this.sampler) {
+      this._activeTrainerVoices.forEach((entry) => {
+        try {
+          this.sampler.triggerRelease(entry.pitchArg, t);
+        } catch (_) {}
+      });
       try {
-        entry.inst?.triggerRelease(entry.pitchArg, t);
+        this.sampler.releaseAll();
       } catch (_) {}
-    });
+    }
     this._activeTrainerVoices = [];
     this._activeTrainerByMidi.clear();
-    if (this.trainerChain) {
-      try { this.trainerChain.sampler?.releaseAll(); } catch (_) {}
-      try { this.trainerChain.fallbackSynth?.releaseAll(); } catch (_) {}
-    }
   }
 
   // ============================================================================
-  // Studio Chords Routing (Sáng tác Beat: u4_felt / grand_sampled)
+  // Studio Chords Routing (Sáng tác Beat: u4_felt / grand_sampled -> chung Sampler)
   // ============================================================================
   triggerStudioChordNote(midi, durationSec = 0.6, requestedTime = null, velocity = 0.72, mode = 'u4_felt') {
-    if (!this.studioChain) this._buildStudioChain();
-    if (!this.studioChain) return;
-    if (this.statusState === 'idle') this.preload();
-
-    const targetMode = mode === 'grand_sampled' ? 'grand_sampled' : 'u4_felt';
-    if (this.studioMode !== targetMode) {
-      this.studioMode = targetMode;
-      this._syncStudioChainTone();
+    if (!this.isLoaded()) {
+      this.preload();
+      return false;
     }
 
-    const inst =
-      this.studioChain.sampler && this.statusState === 'ready'
-        ? this.studioChain.sampler
-        : this.studioChain.fallbackSynth;
-    if (!inst) return;
+    const targetMode = mode === 'grand_sampled' ? 'grand_sampled' : 'u4_felt';
+    this.studioMode = targetMode;
+    this.setRouting('studio');
 
     const m = clampMidi(midi);
     const dur = Number.isFinite(durationSec) ? Math.max(0.05, Math.min(6, durationSec)) : 0.6;
@@ -672,23 +796,26 @@ export class PianoEngine {
     const safeTime = this._safeTime(requestedTime, 'studio');
     const pitchArg = midiToToneNoteName(m);
 
-    // Dọn các giọng studio đã kết thúc & giới hạn polyphony chống quá tải hợp âm dài
     this._activeStudioVoices = this._activeStudioVoices.filter((v) => v.releaseAt > safeTime - 0.05);
     while (this._activeStudioVoices.length >= MAX_STUDIO_VOICES) {
       this._activeStudioVoices.shift();
     }
 
     try {
-      inst.triggerAttackRelease(pitchArg, dur, safeTime, vel);
+      this.sampler.triggerAttackRelease(pitchArg, dur, safeTime, vel);
       this._activeStudioVoices.push({ midi: m, pitchArg, releaseAt: safeTime + dur + 0.35 });
-    } catch (_) {}
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   releaseStudioAll() {
     this._activeStudioVoices = [];
-    if (this.studioChain) {
-      try { this.studioChain.sampler?.releaseAll(); } catch (_) {}
-      try { this.studioChain.fallbackSynth?.releaseAll(); } catch (_) {}
+    if (this.sampler) {
+      try {
+        this.sampler.releaseAll();
+      } catch (_) {}
     }
   }
 }
