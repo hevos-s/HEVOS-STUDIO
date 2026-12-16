@@ -3,8 +3,9 @@
 // 4 kiểu đệm, Nhịp trống, Giai điệu, Giọng thu nháp, Mixer 4 kênh & Xuất Audio
 // ============================================================================
 
-import { buildBarChordEvents, midiToToneNote } from './theory.js?v=43';
-import { getSeqPresetById } from './stepSequencer.js?v=43';
+import { buildBarChordEvents, midiToToneNote } from './theory.js?v=44';
+import { getSeqPresetById } from './stepSequencer.js?v=44';
+import { pianoEngine } from './pianoEngine.js?v=44';
 
 const getToneContext = (Tone) =>
   Tone && typeof Tone.getContext === 'function' ? Tone.getContext() : Tone?.context;
@@ -19,13 +20,15 @@ const getToneNow = (Tone) => {
 };
 
 export const CHORD_TIMBRES = [
-  { id: 'dark_brass',   label: 'Dark Brass (K-Pop)' },
-  { id: 'stage_pluck',  label: 'Stage Pluck / Lead' },
-  { id: 'rhodes',       label: 'Rhodes / EP Ấm' },
-  { id: 'modern_piano', label: 'Piano Pop Trầm Ấm' },
-  { id: 'piano',        label: 'Grand Piano Êm' },
-  { id: 'pad',          label: 'Pad Lo-Fi Mơ Màng' },
-  { id: 'guitar',       label: 'Guitar Acoustic Gảy' },
+  { id: 'u4_felt',       label: 'U4 Felt Piano (Thu thật)' },
+  { id: 'grand_sampled', label: 'Grand Piano (Thu thật)' },
+  { id: 'dark_brass',    label: 'Dark Brass (K-Pop)' },
+  { id: 'stage_pluck',   label: 'Stage Pluck / Lead' },
+  { id: 'rhodes',        label: 'Rhodes / EP Ấm' },
+  { id: 'modern_piano',  label: 'Piano Pop Trầm Ấm' },
+  { id: 'piano',         label: 'Grand Piano Êm' },
+  { id: 'pad',           label: 'Pad Lo-Fi Mơ Màng' },
+  { id: 'guitar',        label: 'Guitar Acoustic Gảy' },
 ];
 
 export const CHORD_STYLES = [
@@ -748,7 +751,7 @@ class AudioEngine {
     this.countInSynth = null;
     this.trainerPiano = null;
     this.trainerSynths = {};
-    this.trainerTimbre = 'grand';
+    this.trainerTimbre = 'u4_felt';
     this._heldTrainerMidis = new Set();
     this._activeTrainerNotes = new Map();
     this._heldStudioMidis = new Set();
@@ -1046,8 +1049,16 @@ class AudioEngine {
       volume: -10,
     }).connect(this.masterBus);
 
+    // Nối động cơ Piano cơ thu thật (Salamander + U4 Felt I) vào Master & Kênh Hợp âm
+    pianoEngine.init(Tone, {
+      trainerDest: this.masterBus,
+      studioDest: this.channels.chords,
+    });
+
     // Khởi tạo sẵn 2 tiếng mặc định
-    this._getChordSynth(this.state.chordTimbre);
+    if (!this._isSampledChordTimbre(this.state.chordTimbre)) {
+      this._getChordSynth(this.state.chordTimbre);
+    }
     this._getMelodySynth(this.state.melodyTimbre);
     this._ensureTrainerSynths();
 
@@ -1207,9 +1218,69 @@ class AudioEngine {
     }).connect(this.masterBus);
   }
 
+  _isSampledTrainerTimbre(timbreId) {
+    return timbreId === 'u4_felt' || timbreId === 'grand_sampled' || timbreId === 'grand';
+  }
+
+  _isSampledChordTimbre(timbreId) {
+    return timbreId === 'u4_felt' || timbreId === 'grand_sampled';
+  }
+
+  setPianoParams(params) {
+    pianoEngine.setParams(params);
+  }
+
+  getPianoParams() {
+    return pianoEngine.getParams();
+  }
+
+  setPianoPedalState(pedals) {
+    pianoEngine.setPedalState(pedals);
+  }
+
+  triggerDamperReleaseNoise() {
+    pianoEngine.triggerDamperReleaseNoise();
+  }
+
+  getPianoEngineStatus() {
+    return pianoEngine.getStatus();
+  }
+
+  subscribePianoStatus(cb) {
+    return pianoEngine.subscribeStatus(cb);
+  }
+
+  setPianoMidiHeldCheck(fn) {
+    pianoEngine.setIsMidiHeldCheck(fn);
+  }
+
+  ensurePianoLoaded() {
+    if (typeof window !== 'undefined' && window.Tone) {
+      if (this.initialized) {
+        pianoEngine.init(window.Tone, {
+          trainerDest: this.masterBus,
+          studioDest: this.channels.chords,
+        });
+      } else {
+        pianoEngine.Tone = window.Tone;
+      }
+      return pianoEngine.preload();
+    }
+    return Promise.resolve(false);
+  }
+
   _getTrainerSynth(timbreId = null) {
     const Tone = window.Tone;
-    const key = timbreId === 'rhodes' || timbreId === 'pad' ? timbreId : 'grand';
+    const key = timbreId === 'rhodes' || timbreId === 'pad' ? timbreId : timbreId === 'grand_sampled' || timbreId === 'grand' ? 'grand_sampled' : 'u4_felt';
+    if (key === 'u4_felt' || key === 'grand_sampled') {
+      if (Tone && this.masterBus) {
+        pianoEngine.init(Tone, {
+          trainerDest: this.masterBus,
+          studioDest: this.channels?.chords || null,
+        });
+      }
+      return null;
+    }
     if (this.trainerSynths[key]) return this.trainerSynths[key];
     if (!Tone || !this.masterBus) return null;
 
@@ -1231,26 +1302,12 @@ class AudioEngine {
       synth.connect(filter);
       filter.connect(this.masterBus);
       filter.connect(revSend);
-    } else if (key === 'pad') {
+    } else {
       filter = new Tone.Filter(1550, 'lowpass');
       synth = new Tone.PolySynth(Tone.Synth, {
         volume: -13,
         oscillator: { type: 'fatsawtooth', count: 2, spread: 16 },
         envelope: { attack: 0.14, decay: 0.70, sustain: 0.65, release: 0.68 },
-      });
-      synth.connect(filter);
-      filter.connect(this.masterBus);
-      filter.connect(revSend);
-    } else {
-      // Grand Piano sáng ấm rõ nét, không chói gắt quãng C5–C8
-      filter = new Tone.Filter(2800, 'lowpass');
-      synth = new Tone.PolySynth(Tone.Synth, {
-        volume: -13,
-        oscillator: {
-          type: 'custom',
-          partials: [1, 0.48, 0.22, 0.09, 0.035, 0.012],
-        },
-        envelope: { attack: 0.015, decay: 1.5, sustain: 0.22, release: 0.65 },
       });
       synth.connect(filter);
       filter.connect(this.masterBus);
@@ -1263,8 +1320,18 @@ class AudioEngine {
   }
 
   setTrainerTimbre(timbreId) {
-    const key = timbreId === 'rhodes' || timbreId === 'pad' ? timbreId : 'grand';
+    const key =
+      timbreId === 'rhodes' || timbreId === 'pad'
+        ? timbreId
+        : timbreId === 'grand_sampled' || timbreId === 'grand'
+          ? 'grand_sampled'
+          : 'u4_felt';
     this.trainerTimbre = key;
+    if (key === 'u4_felt') {
+      pianoEngine.setFeltMode(true);
+    } else if (key === 'grand_sampled') {
+      pianoEngine.setFeltMode(false);
+    }
     if (this.initialized) {
       this._getTrainerSynth(key);
     }
@@ -1605,8 +1672,15 @@ class AudioEngine {
     if (!this.initialized) return;
 
     // Ngắt tiếng synth cũ nếu người dùng đổi chất tiếng
-    if (prevChordTimbre !== this.state.chordTimbre && this.chordSynths[prevChordTimbre]) {
-      this.chordSynths[prevChordTimbre].releaseAll();
+    if (prevChordTimbre !== this.state.chordTimbre) {
+      if (this._isSampledChordTimbre(prevChordTimbre)) {
+        pianoEngine.releaseStudioAll();
+      } else if (this.chordSynths[prevChordTimbre]) {
+        this.chordSynths[prevChordTimbre].releaseAll();
+      }
+    }
+    if (this._isSampledChordTimbre(this.state.chordTimbre)) {
+      pianoEngine.preload();
     }
     if (prevMelodyTimbre !== this.state.melodyTimbre && this.melodySynths[prevMelodyTimbre]) {
       this.melodySynths[prevMelodyTimbre].releaseAll();
@@ -1884,6 +1958,7 @@ class AudioEngine {
   }
 
   _releaseAllSynths() {
+    pianoEngine.releaseStudioAll();
     if (this.bassSynth) {
       try {
         this.bassSynth.releaseAll();
@@ -2031,8 +2106,13 @@ class AudioEngine {
       ]);
     };
 
-    // --- 1. Lập lịch Hợp âm & Bass (tách riêng Warm Bass cho role='bass' và Chord Synth cho tay phải) ---
-    const chordSynth = this._getChordSynth(chordTimbre);
+    // --- 1. Lập lịch Hợp âm & Bass (tách riêng Warm Bass cho role='bass' và Chord Synth / Sampled Piano cho tay phải) ---
+    const useSampledStudioChord = this._isSampledChordTimbre(chordTimbre);
+    const chordSynth = useSampledStudioChord ? null : this._getChordSynth(chordTimbre);
+    if (useSampledStudioChord) {
+      pianoEngine.init(Tone, { trainerDest: this.masterBus, studioDest: this.channels.chords });
+      pianoEngine.preload();
+    }
     const bassSynth = this._getBassSynth();
     const { allEvents: accEvents } = generateAccompanimentEvents({
       voicedChords,
@@ -2070,8 +2150,13 @@ class AudioEngine {
       const dur = Number.isFinite(val.durSec) ? Math.max(0.04, Math.min(4.0, val.durSec)) : 0.4;
       const vel = Number.isFinite(val.vel) ? Math.max(0.05, Math.min(0.92, val.vel)) : 0.65;
       try {
-        const targetSynth = isBass ? bassSynth : chordSynth;
-        targetSynth.triggerAttackRelease(midiToToneNote(val.midi), dur, safeTime, vel);
+        if (isBass) {
+          bassSynth.triggerAttackRelease(midiToToneNote(val.midi), dur, safeTime, vel);
+        } else if (useSampledStudioChord) {
+          pianoEngine.triggerStudioChordNote(val.midi, dur, safeTime, vel, chordTimbre);
+        } else {
+          chordSynth.triggerAttackRelease(midiToToneNote(val.midi), dur, safeTime, vel);
+        }
       } catch (_) {}
     }, chordPartEvents);
     this.chordPart.start(0);
@@ -2318,11 +2403,21 @@ class AudioEngine {
     this.unlockSync();
     await this.ensureReady();
     const isBass = role === 'bass' || (role !== 'chord' && midi < 52);
-    const synth = isBass ? this._getBassSynth() : this._getChordSynth(this.state.chordTimbre);
     const dur = Number.isFinite(duration) ? Math.max(0.08, duration) : 0.48;
     const t = this._nextSafeTime(isBass ? 'bass' : 'chord', getToneNow(window.Tone) + 0.005);
     try {
-      synth.triggerAttackRelease(midiToToneNote(Math.round(midi)), dur, t, isBass ? 0.78 : 0.72);
+      if (isBass) {
+        this._getBassSynth().triggerAttackRelease(midiToToneNote(Math.round(midi)), dur, t, 0.78);
+      } else if (this._isSampledChordTimbre(this.state.chordTimbre)) {
+        pianoEngine.triggerStudioChordNote(Math.round(midi), dur, t, 0.72, this.state.chordTimbre);
+      } else {
+        this._getChordSynth(this.state.chordTimbre).triggerAttackRelease(
+          midiToToneNote(Math.round(midi)),
+          dur,
+          t,
+          0.72
+        );
+      }
     } catch (_) {}
   }
 
@@ -2432,7 +2527,8 @@ class AudioEngine {
     if (!voicedChord || !Number.isFinite(voicedChord.bassMidi)) return;
     this.unlockSync();
     await this.ensureReady();
-    const synth = this._getChordSynth(this.state.chordTimbre);
+    const useSampled = this._isSampledChordTimbre(this.state.chordTimbre);
+    const synth = useSampled ? null : this._getChordSynth(this.state.chordTimbre);
     const bassSynth = this._getBassSynth();
     const baseNow = getToneNow(window.Tone) + 0.005;
     try {
@@ -2445,7 +2541,11 @@ class AudioEngine {
       const t = this._nextSafeTime('chord', baseNow + (idx + 1) * 0.022);
       const vel = Math.max(0.2, Math.min(0.9, 0.68 - idx * 0.03));
       try {
-        synth.triggerAttackRelease(midiToToneNote(Math.round(midi)), 0.75, t, vel);
+        if (useSampled) {
+          pianoEngine.triggerStudioChordNote(Math.round(midi), 0.75, t, vel, this.state.chordTimbre);
+        } else {
+          synth.triggerAttackRelease(midiToToneNote(Math.round(midi)), 0.75, t, vel);
+        }
       } catch (_) {}
     });
   }
@@ -2749,12 +2849,7 @@ class AudioEngine {
     const dur = Number.isFinite(duration) ? Math.max(0.05, duration) : 0.65;
     const vel = Number.isFinite(velocity) ? Math.max(0.1, Math.min(0.95, velocity)) : 0.82;
     try {
-      this.trainerPiano.triggerAttackRelease(
-        midiToToneNote(Math.round(midi)),
-        dur,
-        t,
-        vel
-      );
+      pianoEngine.triggerAttackRelease(Math.round(midi), dur, t, vel);
     } catch (_) {}
   }
 
@@ -2786,6 +2881,7 @@ class AudioEngine {
   stopTrainerAudio() {
     this._heldTrainerMidis.clear();
     this._activeTrainerNotes.clear();
+    pianoEngine.releaseAll();
     if (this.trainerPiano) {
       try {
         this.trainerPiano.releaseAll();
@@ -2808,22 +2904,44 @@ class AudioEngine {
     if (!this.initialized || !this.isAudioRunning()) {
       await this.ensureReady();
     }
-    const useTimbre = timbreId || this.trainerTimbre || 'grand';
+    const useTimbre = timbreId || this.trainerTimbre || 'u4_felt';
+    const t = this._nextSafeTime('trainer', getToneNow(window.Tone) + 0.004);
+
+    if (this._isSampledTrainerTimbre(useTimbre)) {
+      pianoEngine.setFeltMode(useTimbre !== 'grand_sampled' && useTimbre !== 'grand');
+      if (!this._heldTrainerMidis.has(rounded)) {
+        pianoEngine.triggerAttackRelease(rounded, 0.24, t, vel);
+        return;
+      }
+      if (this._activeTrainerNotes.has(rounded)) {
+        const prevTimbre = this._activeTrainerNotes.get(rounded);
+        if (!this._isSampledTrainerTimbre(prevTimbre)) {
+          const prevSynth = this._getTrainerSynth(prevTimbre);
+          try { prevSynth?.triggerRelease(midiToToneNote(rounded), t); } catch (_) {}
+        }
+      }
+      pianoEngine.noteOn(rounded, vel, t);
+      this._activeTrainerNotes.set(rounded, useTimbre);
+      return;
+    }
+
     const synth = this._getTrainerSynth(useTimbre);
     if (!synth) return;
 
     const noteName = midiToToneNote(rounded);
-    const t = this._nextSafeTime('trainer', getToneNow(window.Tone) + 0.004);
     try {
       if (!this._heldTrainerMidis.has(rounded)) {
-        // Người dùng nhả tay nhanh trước khi AudioContext kịp mở xong -> ngân gọn không bị treo nốt
         synth.triggerAttackRelease(noteName, 0.24, t, vel);
         return;
       }
       if (this._activeTrainerNotes.has(rounded)) {
         const prevTimbre = this._activeTrainerNotes.get(rounded);
-        const prevSynth = this._getTrainerSynth(prevTimbre);
-        try { prevSynth?.triggerRelease(noteName, t); } catch (_) {}
+        if (this._isSampledTrainerTimbre(prevTimbre)) {
+          pianoEngine.noteOff(rounded, t);
+        } else {
+          const prevSynth = this._getTrainerSynth(prevTimbre);
+          try { prevSynth?.triggerRelease(noteName, t); } catch (_) {}
+        }
       }
       synth.triggerAttack(noteName, t, vel);
       this._activeTrainerNotes.set(rounded, useTimbre);
@@ -2836,12 +2954,17 @@ class AudioEngine {
     this._heldTrainerMidis.delete(rounded);
     if (!this.initialized) return;
 
-    const timbre = this._activeTrainerNotes.get(rounded) || this.trainerTimbre || 'grand';
+    const timbre = this._activeTrainerNotes.get(rounded) || this.trainerTimbre || 'u4_felt';
     this._activeTrainerNotes.delete(rounded);
+    const t = this._nextSafeTime('trainer', getToneNow(window.Tone) + 0.004);
+
+    if (this._isSampledTrainerTimbre(timbre)) {
+      pianoEngine.noteOff(rounded, t);
+      return;
+    }
     const synth = this._getTrainerSynth(timbre);
     if (!synth) return;
 
-    const t = this._nextSafeTime('trainer', getToneNow(window.Tone) + 0.004);
     try {
       synth.triggerRelease(midiToToneNote(rounded), t);
     } catch (_) {}
@@ -2851,11 +2974,22 @@ class AudioEngine {
     if (!Array.isArray(midis) || midis.length === 0) return;
     this.unlockSync();
     await this.ensureReady();
-    const synth = this._getTrainerSynth(timbreId || this.trainerTimbre || 'grand');
-    if (!synth) return;
+    const useTimbre = timbreId || this.trainerTimbre || 'u4_felt';
     const dur = Number.isFinite(duration) ? Math.max(0.1, duration) : 0.85;
     const vel = Number.isFinite(velocity) ? Math.max(0.1, Math.min(0.92, velocity)) : 0.70;
     const baseNow = getToneNow(window.Tone) + 0.006;
+
+    if (this._isSampledTrainerTimbre(useTimbre)) {
+      midis.forEach((m, idx) => {
+        if (!Number.isFinite(m)) return;
+        const t = this._nextSafeTime('trainer', baseNow + idx * 0.018);
+        pianoEngine.triggerAttackRelease(Math.round(m), dur, t, Math.max(0.2, vel - idx * 0.02));
+      });
+      return;
+    }
+
+    const synth = this._getTrainerSynth(useTimbre);
+    if (!synth) return;
 
     midis.forEach((m, idx) => {
       if (!Number.isFinite(m)) return;
@@ -2955,19 +3089,32 @@ class AudioEngine {
       bassFilter.connect(chChords);
 
       const staticCutoff =
-        cTimbre === 'modern_piano'
-          ? 1650
-          : cTimbre === 'piano'
-            ? 2600
-            : cTimbre === 'pad'
-              ? 1400
-              : cTimbre === 'guitar'
-                ? 3200
-                : 2500;
+        cTimbre === 'u4_felt'
+          ? 2150
+          : cTimbre === 'grand_sampled'
+            ? 3800
+            : cTimbre === 'modern_piano'
+              ? 1650
+              : cTimbre === 'piano'
+                ? 2600
+                : cTimbre === 'pad'
+                  ? 1400
+                  : cTimbre === 'guitar'
+                    ? 3200
+                    : 2500;
       const chordFilter = offline.createBiquadFilter();
       chordFilter.type = 'lowpass';
       chordFilter.frequency.value = staticCutoff;
-      chordFilter.connect(chChords);
+      if (cTimbre === 'u4_felt') {
+        const feltShelf = offline.createBiquadFilter();
+        feltShelf.type = 'lowshelf';
+        feltShelf.frequency.value = 260;
+        feltShelf.gain.value = 2.5;
+        chordFilter.connect(feltShelf);
+        feltShelf.connect(chChords);
+      } else {
+        chordFilter.connect(chChords);
+      }
 
       const makeWave = (partials) => {
         const real = new Float32Array(partials.length + 1);
@@ -2977,6 +3124,8 @@ class AudioEngine {
         });
         return offline.createPeriodicWave(real, imag);
       };
+      const u4FeltWave = cTimbre === 'u4_felt' ? makeWave([1, 0.42, 0.16, 0.05, 0.015]) : null;
+      const grandSampledWave = cTimbre === 'grand_sampled' ? makeWave([1, 0.54, 0.28, 0.14, 0.06, 0.025]) : null;
       const modernPianoWave = cTimbre === 'modern_piano' ? makeWave([1, 0.56, 0.22, 0.08, 0.025, 0.008]) : null;
       const pianoWave = cTimbre === 'piano' ? makeWave([1, 0.45, 0.22, 0.1, 0.045, 0.018]) : null;
       const guitarWave = cTimbre === 'guitar' ? makeWave([1, 0.68, 0.44, 0.28, 0.16, 0.08, 0.035]) : null;
@@ -3019,6 +3168,14 @@ class AudioEngine {
           sub.type = cTimbre === 'dark_brass' ? 'sawtooth' : 'square';
           sub.detune.setValueAtTime(cTimbre === 'dark_brass' ? 10 : 6, start);
           sub.frequency.setValueAtTime(freq, start);
+        } else if (cTimbre === 'u4_felt') {
+          osc.setPeriodicWave(u4FeltWave);
+          sub.type = 'sine';
+          sub.frequency.setValueAtTime(freq * 0.5, start);
+        } else if (cTimbre === 'grand_sampled') {
+          osc.setPeriodicWave(grandSampledWave);
+          sub.type = 'sine';
+          sub.frequency.setValueAtTime(freq, start);
         } else if (cTimbre === 'modern_piano') {
           osc.setPeriodicWave(modernPianoWave);
           sub.type = 'sine';
@@ -3047,7 +3204,7 @@ class AudioEngine {
           0.02,
           ev.velocity * (isBass ? 0.22 : cTimbre === 'dark_brass' || cTimbre === 'stage_pluck' ? 0.11 : 0.12)
         );
-        const atk = !isBass && cTimbre === 'pad' ? 0.18 : 0.015;
+        const atk = !isBass && cTimbre === 'pad' ? 0.18 : !isBass && cTimbre === 'u4_felt' ? 0.018 : 0.015;
         env.gain.setValueAtTime(0.0001, start);
         env.gain.linearRampToValueAtTime(peak, Math.min(end - 0.02, start + atk));
         const midRatio = cTimbre === 'stage_pluck' ? 0.16 : cTimbre === 'dark_brass' ? 0.48 : 0.36;

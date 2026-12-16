@@ -3,8 +3,8 @@
 // 4 Chế độ: Luyện từng nốt · Luyện nốt chạy · Ôn tập nốt sai · Tra cứu nốt
 // ============================================================================
 
-import { KEY_OPTIONS, SCALES, generateVoicedProgression, midiToFreq, midiToNoteName } from './theory.js?v=43';
-import { getQwertyLabelForMidi } from './midiController.js?v=43';
+import { KEY_OPTIONS, SCALES, generateVoicedProgression, midiToFreq, midiToNoteName } from './theory.js?v=44';
+import { getQwertyLabelForMidi } from './midiController.js?v=44';
 import {
   FALLING_NOTES_SONGS,
   PIANO_CHORD_PROGRESSIONS,
@@ -13,12 +13,12 @@ import {
   detectChordFromMidis,
   doesActiveMatchChord,
   getScaleGuideInfo,
-} from './musicTheory.js?v=43';
+} from './musicTheory.js?v=44';
 import {
   generateEarQuestion,
   loadEarStats,
   saveEarOutcome,
-} from './earTraining.js?v=43';
+} from './earTraining.js?v=44';
 import {
   ALL_LESSONS,
   CURRICULUM_STAGES,
@@ -30,9 +30,9 @@ import {
   recordLessonExerciseScore,
   resetTheoryProgress,
   setLastLessonId,
-} from './curriculumData.js?v=43';
-import { TheoryExerciseRunner } from './theoryExercises.js?v=43';
-import { bindTheoryDiagrams, renderTheoryDiagramHtml } from './theoryDiagrams.js?v=43';
+} from './curriculumData.js?v=44';
+import { TheoryExerciseRunner } from './theoryExercises.js?v=44';
+import { bindTheoryDiagrams, renderTheoryDiagramHtml } from './theoryDiagrams.js?v=44';
 import {
   CLEF_META,
   KEYBOARD_MAP,
@@ -49,12 +49,12 @@ import {
   pickRandomNote,
   recordTrainerOutcome,
   saveTrainerSessionSummary,
-} from './trainerData.js?v=43';
+} from './trainerData.js?v=44';
 import {
   ScrollingStaffView,
   renderReferenceStaff,
   renderSingleNoteStaff,
-} from './staffRenderer.js?v=43';
+} from './staffRenderer.js?v=44';
 
 function escapeHtml(str) {
   return String(str).replace(/[&<>"']/g, (c) => ({
@@ -94,11 +94,14 @@ export class MusicTrainer {
     this._demoTimers = [];
 
     this.pianoConfig = {
-      timbre: 'grand',
+      timbre: 'u4_felt',
       scaleKeyPc: 3, // Eb Trưởng mặc định
       scaleType: 'major',
       showScaleGuide: true,
       viewMode: 'scroll', // 'scroll' | 'fit' cho bàn phím 88 phím trong Phòng tập Tự do
+      dynamics: 55,
+      reverb: 32,
+      condition: 20,
     };
 
     this.chordPractice = {
@@ -220,14 +223,45 @@ export class MusicTrainer {
         onSustainChange: () => {
           if (this.view === 'piano-room') this._updateLiveChordHud();
         },
+        onPedalChange: (evt) => this._onMidiPedalChange(evt),
+        onSustainRelease: () => this.audio.triggerDamperReleaseNoise?.(),
         onNoteOn: (evt) => this._onUnifiedNoteOn(evt),
         onNoteOff: (evt) => this._onUnifiedNoteOff(evt),
         onActiveChange: (snap) => this._onUnifiedActiveChange(snap),
       });
+      this.audio.setPianoMidiHeldCheck?.((m) =>
+        Boolean(
+          this.midi &&
+            (this.midi._isPhysicalHeldElsewhere(m) ||
+              this.midi.sostenutoNotes.has(m) ||
+              this.midi.latchedNotes.has(m))
+        )
+      );
+      const ped = this.midi.getPedalStates?.();
+      if (ped) {
+        this.audio.setPianoPedalState?.({
+          soft: ped.soft.active,
+          felt: ped.felt.active,
+          sustain: ped.sustain.active,
+        });
+      }
     }
+
+    this._unsubPianoStatus = this.audio.subscribePianoStatus?.((st) =>
+      this._updatePianoStatusBadge(st)
+    );
+    this.audio.setPianoParams?.({
+      dynamics: this.pianoConfig.dynamics,
+      reverb: this.pianoConfig.reverb,
+      condition: this.pianoConfig.condition,
+    });
 
     this._bindKeyboardShortcuts();
     this.render();
+  }
+
+  isPianoRoomActive() {
+    return Boolean(this.isSectionActive && this.view === 'piano-room');
   }
 
   isHybridKeyboardActive() {
@@ -1789,7 +1823,8 @@ export class MusicTrainer {
           <label class="device-ctrl-item" title="Chọn âm sắc đàn luyện tập">
             <span class="device-ctrl-lbl">Tiếng đàn</span>
             <select id="trainer-timbre-select" class="studio-select compact" aria-label="Tiếng đàn luyện tập">
-              <option value="grand"${this.pianoConfig.timbre === 'grand' ? ' selected' : ''}>Grand Piano</option>
+              <option value="u4_felt"${this.pianoConfig.timbre === 'u4_felt' ? ' selected' : ''}>U4 Felt Piano (Thu thật)</option>
+              <option value="grand_sampled"${this.pianoConfig.timbre === 'grand_sampled' || this.pianoConfig.timbre === 'grand' ? ' selected' : ''}>Grand Piano (Thu thật)</option>
               <option value="rhodes"${this.pianoConfig.timbre === 'rhodes' ? ' selected' : ''}>Rhodes / EP Ấm</option>
               <option value="pad"${this.pianoConfig.timbre === 'pad' ? ' selected' : ''}>Soft Pad</option>
             </select>
@@ -1919,8 +1954,16 @@ export class MusicTrainer {
     const timbreSel = this.root.querySelector('#trainer-timbre-select');
     if (timbreSel) {
       timbreSel.addEventListener('change', (e) => {
-        this.pianoConfig.timbre = e.target.value;
-        this.audio.setTrainerTimbre(this.pianoConfig.timbre);
+        const val = e.target.value;
+        this.pianoConfig.timbre = val;
+        if (val === 'u4_felt') {
+          this.midi?.setPedalLocked?.('felt', true, 'timbre');
+          this.audio.ensurePianoLoaded?.();
+        } else if (val === 'grand_sampled') {
+          this.midi?.setPedalLocked?.('felt', false, 'timbre');
+          this.audio.ensurePianoLoaded?.();
+        }
+        this.audio.setTrainerTimbre(val);
       });
     }
 
@@ -2039,10 +2082,226 @@ export class MusicTrainer {
     }, 170);
   }
 
+  _renderPianoU4BarHtml() {
+    const st = this.audio.getPianoEngineStatus?.() || {
+      state: 'idle',
+      label: 'Đang nạp tiếng đàn cơ...',
+    };
+    const isSynthetic = this.pianoConfig.timbre === 'rhodes' || this.pianoConfig.timbre === 'pad';
+    const badgeLabel = isSynthetic
+      ? this.pianoConfig.timbre === 'rhodes'
+        ? 'Rhodes / EP Ấm'
+        : 'Soft Pad Synth'
+      : st.label;
+    const badgeCls = isSynthetic ? 'ready' : st.state;
+
+    const { dynamics, reverb, condition } = this.pianoConfig;
+    const condLabel =
+      condition <= 20 ? 'Mint' : condition >= 75 ? 'Worn' : `${condition}%`;
+
+    return `
+      <div class="piano-u4-bar" id="piano-u4-bar">
+        <div class="piano-u4-status">
+          <span id="piano-engine-badge" class="piano-engine-badge is-${escapeHtml(badgeCls)}">
+            <span class="piano-engine-dot" aria-hidden="true"></span>
+            <span id="piano-engine-badge-text">${escapeHtml(badgeLabel)}</span>
+          </span>
+        </div>
+
+        <div class="piano-u4-sliders" aria-label="Tinh chỉnh chất âm U4 Felt Piano">
+          <label class="u4-slider-ctrl" title="Độ động lực tay: trái êm dễ kiểm soát, phải tương phản mạnh">
+            <span class="u4-slider-head">
+              <span class="u4-slider-name">Dynamics</span>
+              <strong id="u4-val-dynamics" class="u4-slider-val mono-val">${dynamics}%</strong>
+            </span>
+            <input type="range" id="piano-param-dynamics" class="u4-range" min="0" max="100" value="${dynamics}" aria-label="Dynamics" />
+          </label>
+
+          <label class="u4-slider-ctrl" title="Độ vang phòng thu ấm áp cho tiếng đàn cơ">
+            <span class="u4-slider-head">
+              <span class="u4-slider-name">Reverb</span>
+              <strong id="u4-val-reverb" class="u4-slider-val mono-val">${reverb}%</strong>
+            </span>
+            <input type="range" id="piano-param-reverb" class="u4-range" min="0" max="100" value="${reverb}" aria-label="Reverb" />
+          </label>
+
+          <label class="u4-slider-ctrl" title="Mint: Chuẩn xác · Worn: Độ lệch phím vintage + tiếng búa gỗ nỉ">
+            <span class="u4-slider-head">
+              <span class="u4-slider-name">Condition <span class="u4-cond-hints">(Mint→Worn)</span></span>
+              <strong id="u4-val-condition" class="u4-slider-val mono-val">${condLabel}</strong>
+            </span>
+            <input type="range" id="piano-param-condition" class="u4-range" min="0" max="100" value="${condition}" aria-label="Condition Mint to Worn" />
+          </label>
+        </div>
+      </div>
+    `;
+  }
+
+  _renderVirtualBrassPedalsHtml() {
+    const states = this.midi?.getPedalStates?.() || {
+      soft: { down: false, locked: false, active: false },
+      felt: { down: false, locked: true, active: true },
+      sostenuto: { down: false, locked: false, active: false },
+      sustain: { down: false, locked: false, active: false },
+    };
+
+    const defs = [
+      {
+        id: 'soft',
+        name: 'Soft',
+        sub: 'Una Corda · CC67',
+        shortcut: 'A',
+        hint: 'Giảm lực 30%',
+      },
+      {
+        id: 'felt',
+        name: 'Felt',
+        sub: 'U4 Celeste Strip',
+        shortcut: 'F',
+        hint: 'Thanh nỉ ấm mộc',
+      },
+      {
+        id: 'sostenuto',
+        name: 'Sostenuto',
+        sub: 'CC66 · Selective',
+        shortcut: 'S',
+        hint: 'Chỉ giữ nốt đang bấm',
+      },
+      {
+        id: 'sustain',
+        name: 'Sustain',
+        sub: 'Damper · CC64',
+        shortcut: 'Space',
+        hint: 'Ngân toàn bộ nốt',
+      },
+    ];
+
+    const itemsHtml = defs
+      .map((d) => {
+        const st = states[d.id] || { down: false, locked: false, active: false };
+        const cls = [
+          'brass-pedal-unit',
+          st.down ? 'is-pressed' : '',
+          st.locked ? 'is-locked' : '',
+          st.active ? 'is-active' : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        return `
+          <div class="${cls}" data-pedal="${d.id}">
+            <div class="brass-pedal-top-row">
+              <span class="pedal-led" aria-hidden="true"></span>
+              <span class="pedal-kbd mono-val">${d.shortcut}</span>
+              <button type="button" class="brass-pedal-lock${st.locked ? ' is-locked' : ''}" data-pedal-lock="${d.id}" aria-pressed="${st.locked}" title="Ghim khóa bàn đạp ${d.name}">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="3.5" y="7" width="9" height="6.5" rx="1.5"></rect>
+                  <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"></path>
+                </svg>
+                <span>Lock</span>
+              </button>
+            </div>
+
+            <button type="button" class="brass-pedal-arm" data-pedal-press="${d.id}" aria-pressed="${st.active}" aria-label="Bàn đạp ${d.name} (${d.shortcut}): ${d.hint}">
+              <span class="brass-pedal-shank" aria-hidden="true"></span>
+              <span class="brass-pedal-shoe">
+                <span class="brass-pedal-ridge" aria-hidden="true"></span>
+                <strong class="brass-pedal-title">${d.name}</strong>
+              </span>
+            </button>
+
+            <div class="brass-pedal-caption">
+              <span class="brass-pedal-sub">${d.sub}</span>
+              <span class="brass-pedal-hint">${d.hint}</span>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    return `
+      <div class="virtual-pedals-deck" id="virtual-brass-pedals" role="group" aria-label="Cụm 4 bàn đạp đồng tương tác">
+        <div class="virtual-pedals-rail">${itemsHtml}</div>
+      </div>
+    `;
+  }
+
+  _updatePianoStatusBadge(st = null) {
+    const status = st || this.audio.getPianoEngineStatus?.();
+    if (!status) return;
+    const badge = this.root.querySelector('#piano-engine-badge');
+    const txt = this.root.querySelector('#piano-engine-badge-text');
+    if (!badge || !txt) return;
+    const isSynthetic = this.pianoConfig.timbre === 'rhodes' || this.pianoConfig.timbre === 'pad';
+    const label = isSynthetic
+      ? this.pianoConfig.timbre === 'rhodes'
+        ? 'Rhodes / EP Ấm'
+        : 'Soft Pad Synth'
+      : status.label;
+    const cls = isSynthetic ? 'ready' : status.state;
+    badge.className = `piano-engine-badge is-${cls}`;
+    txt.textContent = label;
+  }
+
+  _syncVirtualPedalsUI(states = null) {
+    const pedStates = states || this.midi?.getPedalStates?.();
+    if (!pedStates) return;
+    Object.entries(pedStates).forEach(([id, st]) => {
+      const unit = this.root.querySelector(`.brass-pedal-unit[data-pedal="${id}"]`);
+      if (!unit) return;
+      unit.classList.toggle('is-pressed', Boolean(st.down));
+      unit.classList.toggle('is-locked', Boolean(st.locked));
+      unit.classList.toggle('is-active', Boolean(st.active));
+      const pressBtn = unit.querySelector(`[data-pedal-press="${id}"]`);
+      if (pressBtn) pressBtn.setAttribute('aria-pressed', String(Boolean(st.active)));
+      const lockBtn = unit.querySelector(`[data-pedal-lock="${id}"]`);
+      if (lockBtn) {
+        lockBtn.classList.toggle('is-locked', Boolean(st.locked));
+        lockBtn.setAttribute('aria-pressed', String(Boolean(st.locked)));
+      }
+    });
+  }
+
+  _onMidiPedalChange(evt) {
+    const pedals = evt?.pedals || this.midi?.getPedalStates?.();
+    if (!pedals) return;
+    this.audio.setPianoPedalState?.({
+      soft: pedals.soft.active,
+      felt: pedals.felt.active,
+      sustain: pedals.sustain.active,
+    });
+
+    // Đồng bộ tiếng đàn giữa U4 Felt I và Grand Piano khi bật/tắt bàn đạp Felt (không làm gián đoạn nếu đang dùng Rhodes/Pad)
+    if (
+      this.pianoConfig.timbre === 'u4_felt' ||
+      this.pianoConfig.timbre === 'grand_sampled' ||
+      this.pianoConfig.timbre === 'grand'
+    ) {
+      const nextTimbre = pedals.felt.active ? 'u4_felt' : 'grand_sampled';
+      if (this.pianoConfig.timbre !== nextTimbre) {
+        this.pianoConfig.timbre = nextTimbre;
+        this.audio.setTrainerTimbre(nextTimbre);
+        const sel = this.root.querySelector('#trainer-timbre-select');
+        if (sel) sel.value = nextTimbre;
+      }
+    }
+
+    this._syncVirtualPedalsUI(pedals);
+    this._updatePianoStatusBadge();
+    if (this.view === 'piano-room' && this.pianoSubMode === 'free') {
+      this._updateLiveChordHud();
+    }
+  }
+
   _renderPianoRoom() {
     this._stopChordWaitTimers();
     this._stopFallingLoop();
     this.audio.setTrainerTimbre(this.pianoConfig.timbre);
+    this.audio.ensurePianoLoaded?.();
+    this.audio.setPianoParams?.({
+      dynamics: this.pianoConfig.dynamics,
+      reverb: this.pianoConfig.reverb,
+      condition: this.pianoConfig.condition,
+    });
 
     const subModeHtml =
       this.pianoSubMode === 'chord-wait'
@@ -2096,6 +2355,7 @@ export class MusicTrainer {
           <div class="piano-mode-stage">${subModeHtml}</div>
 
           <div class="hybrid-kb-shell is-piano-88">
+            ${this._renderPianoU4BarHtml()}
             ${this._render88KeyToolbarHtml()}
             ${this._renderMinimap88Html()}
             ${fallingStatusBarHtml}
@@ -2106,6 +2366,8 @@ export class MusicTrainer {
                 ${this._renderHybridKeyboardHtml()}
               </div>
             </div>
+
+            ${this._renderVirtualBrassPedalsHtml()}
           </div>
         </div>
       </div>
@@ -2117,6 +2379,8 @@ export class MusicTrainer {
     this._bindMinimapEvents();
     this._bindHybridKeyboardEvents();
     this._updateDeviceBarStatus();
+    this._updatePianoStatusBadge();
+    this._syncVirtualPedalsUI();
     this._syncKeyboardScaleAndTargets();
     if (this.midi) {
       this._onUnifiedActiveChange({
@@ -2675,6 +2939,76 @@ export class MusicTrainer {
     this.root.querySelectorAll('[data-kb-view-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this._setKeyboardViewMode(btn.dataset.kbViewMode, true);
+      });
+    });
+
+    // 3 thanh tinh chỉnh chất âm U4 Felt Piano (Dynamics, Reverb, Condition: Mint -> Worn)
+    const dynEl = this.root.querySelector('#piano-param-dynamics');
+    const revEl = this.root.querySelector('#piano-param-reverb');
+    const condEl = this.root.querySelector('#piano-param-condition');
+    if (dynEl) {
+      dynEl.addEventListener('input', (e) => {
+        const val = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+        this.pianoConfig.dynamics = val;
+        const lbl = this.root.querySelector('#u4-val-dynamics');
+        if (lbl) lbl.textContent = `${val}%`;
+        this.audio.setPianoParams?.({ dynamics: val });
+      });
+    }
+    if (revEl) {
+      revEl.addEventListener('input', (e) => {
+        const val = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+        this.pianoConfig.reverb = val;
+        const lbl = this.root.querySelector('#u4-val-reverb');
+        if (lbl) lbl.textContent = `${val}%`;
+        this.audio.setPianoParams?.({ reverb: val });
+      });
+    }
+    if (condEl) {
+      condEl.addEventListener('input', (e) => {
+        const val = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+        this.pianoConfig.condition = val;
+        const lbl = this.root.querySelector('#u4-val-condition');
+        if (lbl) {
+          lbl.textContent = val <= 20 ? 'Mint' : val >= 75 ? 'Worn' : `${val}%`;
+        }
+        this.audio.setPianoParams?.({ condition: val });
+      });
+    }
+
+    // Cụm 4 bàn đạp đồng ảo tương tác (nhấn giữ bằng chuột/cảm ứng + ghim khóa Lock)
+    this.root.querySelectorAll('[data-pedal-press]').forEach((armBtn) => {
+      const pedalId = armBtn.dataset.pedalPress;
+      if (!pedalId || !this.midi) return;
+      const releasePedal = () => {
+        this.midi.setPedal(pedalId, false, 'ui');
+      };
+      armBtn.addEventListener('pointerdown', (e) => {
+        if (e.cancelable) e.preventDefault();
+        this.audio.unlockSync();
+        try {
+          armBtn.setPointerCapture(e.pointerId);
+        } catch (_) {}
+        this.midi.setPedal(pedalId, true, 'ui');
+      });
+      armBtn.addEventListener('pointerup', releasePedal);
+      armBtn.addEventListener('pointercancel', releasePedal);
+      armBtn.addEventListener('lostpointercapture', releasePedal);
+      armBtn.addEventListener('keydown', (e) => {
+        if (e.code === 'Enter') {
+          e.preventDefault();
+          this.midi.togglePedalLock(pedalId, 'ui');
+        }
+      });
+    });
+
+    this.root.querySelectorAll('[data-pedal-lock]').forEach((lockBtn) => {
+      const pedalId = lockBtn.dataset.pedalLock;
+      if (!pedalId || !this.midi) return;
+      lockBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.audio.unlockSync();
+        this.midi.togglePedalLock(pedalId, 'lock');
       });
     });
 

@@ -19,7 +19,7 @@ import {
   generateDrumEvents,
   generateMelodyEvents,
   isMixerChannelAudible,
-} from './audioEngine.js?v=43';
+} from './audioEngine.js?v=44';
 
 export const MIDI_PPQ = 480;
 export const FL_SAMPLER_ROOT_MIDI = 60; // C5 mặc định của Sampler trong FL Studio
@@ -49,7 +49,9 @@ export function classifyDrumEventLane(ev) {
 }
 
 const CHORD_GM_PROGRAM = {
-  dark_brass: 62,  // SynthBrass 1
+  u4_felt: 0,       // Acoustic Grand / Felt Upright
+  grand_sampled: 0, // Acoustic Grand Piano
+  dark_brass: 62,   // SynthBrass 1
   stage_pluck: 81, // Lead 2 (sawtooth / pluck)
   rhodes: 4,       // Electric Piano 1 (Rhodes)
   modern_piano: 0, // Acoustic Grand / Warm Pop Piano

@@ -18,7 +18,7 @@ import {
   pcToNoteName,
   shouldPreferFlats,
   snapMidiToScale,
-} from './theory.js?v=43';
+} from './theory.js?v=44';
 import {
   CHORD_STYLES,
   CHORD_TIMBRES,
@@ -26,27 +26,27 @@ import {
   MELODY_TIMBRES,
   audioEngine,
   materializeAccompanimentToNotes,
-} from './audioEngine.js?v=43';
+} from './audioEngine.js?v=44';
 import {
   VocalCapture,
   drawVocalWaveform,
   getDefaultMicGain,
   transcribeAudioBufferToMidi,
-} from './pitchToMidi.js?v=43';
-import { PianoRoll } from './pianoRoll.js?v=43';
-import { downloadMidiFile } from './midiExport.js?v=43';
-import { encodeAudioBufferByFormat } from './audioEncode.js?v=43';
-import { MusicTrainer } from './musicTrainer.js?v=43';
-import { VocalStudio } from './vocalStudio.js?v=43';
-import { ArrangementStudio } from './arrangementStudio.js?v=43';
-import { createAmbientScene } from './ambientScene.js?v=43';
-import { midiController } from './midiController.js?v=43';
+} from './pitchToMidi.js?v=44';
+import { PianoRoll } from './pianoRoll.js?v=44';
+import { downloadMidiFile } from './midiExport.js?v=44';
+import { encodeAudioBufferByFormat } from './audioEncode.js?v=44';
+import { MusicTrainer } from './musicTrainer.js?v=44';
+import { VocalStudio } from './vocalStudio.js?v=44';
+import { ArrangementStudio } from './arrangementStudio.js?v=44';
+import { createAmbientScene } from './ambientScene.js?v=44';
+import { midiController } from './midiController.js?v=44';
 import {
   StepSequencerUI,
   createDefaultDrumGrid,
   cloneDrumGrid,
   getSeqPresetById,
-} from './stepSequencer.js?v=43';
+} from './stepSequencer.js?v=44';
 
 const STORAGE_KEY = 'melosketch_projects_v1';
 
@@ -2352,6 +2352,9 @@ function bindEvents() {
 
   el.chordTimbreSelect.addEventListener('change', (e) => {
     state.chordTimbre = e.target.value;
+    if (state.chordTimbre === 'u4_felt' || state.chordTimbre === 'grand_sampled') {
+      audioEngine.ensurePianoLoaded();
+    }
     syncAudioEngine();
   });
 
@@ -2980,6 +2983,9 @@ function init() {
   // Khởi tạo phân khu Học viện Nhạc lý 6 Chặng & Phòng Tập Đàn Hybrid (Web MIDI + On-Screen)
   midiController.setQwertyActiveCheck(
     () => Boolean(musicTrainer) && musicTrainer.isHybridKeyboardActive()
+  );
+  midiController.setPedalShortcutsActiveCheck(
+    () => Boolean(musicTrainer) && musicTrainer.isPianoRoomActive()
   );
 
   if (el.trainerRoot) {

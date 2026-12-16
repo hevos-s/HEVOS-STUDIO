@@ -74,17 +74,26 @@ export class UnifiedMidiController {
     this.baseMidi = 48;   // C3 mặc định (dịch -1 -> C2=36, +1 -> C4=60)
     this.qwertyEnabled = true;
     this.chordLatchEnabled = false;
-    this.sustainDown = false;
+
+    // Trạng thái 4 bàn đạp tương tác (Soft CC67, Felt Celeste, Sostenuto CC66, Sustain CC64)
+    this.pedals = {
+      soft: { down: false, locked: false },
+      felt: { down: false, locked: true }, // Mặc định khóa thanh nỉ U4 Felt I
+      sostenuto: { down: false, locked: false },
+      sustain: { down: false, locked: false },
+    };
 
     // Trạng thái nốt đang giữ theo từng nguồn để không xung đột nhả phím
     this.heldMidi = new Map();            // midi -> { velocity, deviceName, channel }
     this.heldQwertyKeyToMidi = new Map(); // key -> midi
     this.heldPointers = new Map();        // pointerId -> midi
     this.sustainedNotes = new Set();      // midi giữ bởi Sustain Pedal (CC 64)
+    this.sostenutoNotes = new Set();      // midi chốt giữ bởi Sostenuto Pedal (CC 66)
     this.latchedNotes = new Set();        // midi giữ bởi Chord Latch (chuột đơn điểm)
 
     this._listeners = new Set();
     this._qwertyActiveCheck = () => false;
+    this._pedalShortcutsCheck = () => false;
     this._audioUnlockHandler = null;
     this._portHandlers = new Map(); // MIDIInput -> { id, name, handler, usesAddEventListener }
     this._openingPorts = new Set(); // Các MIDIInput đang chờ await input.open()
@@ -94,8 +103,118 @@ export class UnifiedMidiController {
     this._bindKeyboardListeners();
   }
 
+  get sustainDown() {
+    return this.isPedalActive('sustain');
+  }
+
+  set sustainDown(val) {
+    if (!this.pedals?.sustain) return;
+    this.pedals.sustain.down = Boolean(val);
+  }
+
   setQwertyActiveCheck(fn) {
     this._qwertyActiveCheck = typeof fn === 'function' ? fn : () => false;
+  }
+
+  setPedalShortcutsActiveCheck(fn) {
+    this._pedalShortcutsCheck = typeof fn === 'function' ? fn : () => false;
+  }
+
+  isPedalActive(name) {
+    const p = this.pedals?.[name];
+    return Boolean(p && (p.down || p.locked));
+  }
+
+  getPedalStates() {
+    return {
+      soft: { ...this.pedals.soft, active: this.isPedalActive('soft') },
+      felt: { ...this.pedals.felt, active: this.isPedalActive('felt') },
+      sostenuto: { ...this.pedals.sostenuto, active: this.isPedalActive('sostenuto') },
+      sustain: { ...this.pedals.sustain, active: this.isPedalActive('sustain') },
+    };
+  }
+
+  _emitPedalSnapshot(source = 'ui', extra = {}) {
+    const states = this.getPedalStates();
+    this._emit('onPedalChange', { pedals: states, source, ...extra });
+    this._emit('onSustainChange', { sustainDown: states.sustain.active, source, ...extra });
+  }
+
+  _applyPedalTransition(name, wasActive, nowActive, source = 'ui', extra = {}) {
+    if (name === 'sostenuto') {
+      if (!wasActive && nowActive) {
+        this.sostenutoNotes = new Set(this.getPhysicallyHeldMidis());
+      } else if (wasActive && !nowActive && this.sostenutoNotes.size > 0) {
+        const toRelease = Array.from(this.sostenutoNotes);
+        this.sostenutoNotes.clear();
+        const sustainOn = this.isPedalActive('sustain');
+        toRelease.forEach((midi) => {
+          if (!this._isPhysicalHeldElsewhere(midi) && !this.latchedNotes.has(midi)) {
+            if (sustainOn) {
+              this.sustainedNotes.add(midi);
+            } else {
+              this._emit('onNoteOff', { midi, source: 'sostenuto' });
+            }
+          }
+        });
+      }
+    } else if (name === 'sustain') {
+      if (wasActive && !nowActive) {
+        const hadSustained = this.sustainedNotes.size > 0;
+        if (hadSustained) {
+          this._emit('onSustainRelease', { source });
+          const toRelease = Array.from(this.sustainedNotes);
+          this.sustainedNotes.clear();
+          toRelease.forEach((midi) => {
+            if (
+              !this._isPhysicalHeldElsewhere(midi) &&
+              !this.latchedNotes.has(midi) &&
+              !this.sostenutoNotes.has(midi)
+            ) {
+              this._emit('onNoteOff', { midi, source: 'sustain' });
+            }
+          });
+        }
+      }
+    }
+
+    this._emitPedalSnapshot(source, { pedal: name, ...extra });
+    this._emitActiveSnapshot();
+  }
+
+  setPedal(name, down, source = 'ui', extra = {}) {
+    const p = this.pedals?.[name];
+    if (!p) return this.getPedalStates();
+    const nextDown = Boolean(down);
+    if (p.down === nextDown) return this.getPedalStates();
+    const wasActive = this.isPedalActive(name);
+    p.down = nextDown;
+    const nowActive = this.isPedalActive(name);
+    this._applyPedalTransition(name, wasActive, nowActive, source, extra);
+    return this.getPedalStates();
+  }
+
+  togglePedalLock(name, source = 'lock') {
+    const p = this.pedals?.[name];
+    if (!p) return this.getPedalStates();
+    const wasActive = this.isPedalActive(name);
+    p.locked = !p.locked;
+    const nowActive = this.isPedalActive(name);
+    this._applyPedalTransition(name, wasActive, nowActive, source);
+    return this.getPedalStates();
+  }
+
+  setPedalLocked(name, locked, source = 'sync') {
+    const p = this.pedals?.[name];
+    if (!p) return this.getPedalStates();
+    const nextLocked = Boolean(locked);
+    if (p.locked === nextLocked && !p.down) return this.getPedalStates();
+    const wasActive = this.isPedalActive(name);
+    p.locked = nextLocked;
+    if (!nextLocked) p.down = false;
+    const nowActive = this.isPedalActive(name);
+    this._applyPedalTransition(name, wasActive, nowActive, source);
+    return this.getPedalStates();
   }
 
   setAudioUnlockHandler(fn) {
@@ -155,8 +274,18 @@ export class UnifiedMidiController {
       activeMidis: this.getActiveMidis(),
       latchedMidis: Array.from(this.latchedNotes).sort((a, b) => a - b),
       sustainedMidis: Array.from(this.sustainedNotes).sort((a, b) => a - b),
+      sostenutoMidis: Array.from(this.sostenutoNotes).sort((a, b) => a - b),
       sustainDown: this.sustainDown,
+      pedals: this.getPedalStates(),
     });
+  }
+
+  getPhysicallyHeldMidis() {
+    const out = new Set();
+    this.heldMidi.forEach((_, m) => out.add(m));
+    this.heldQwertyKeyToMidi.forEach((m) => out.add(m));
+    this.heldPointers.forEach((m) => out.add(m));
+    return Array.from(out);
   }
 
   _isPhysicalHeldElsewhere(midi) {
@@ -174,6 +303,7 @@ export class UnifiedMidiController {
     return (
       this._isPhysicalHeldElsewhere(midi) ||
       this.sustainedNotes.has(midi) ||
+      this.sostenutoNotes.has(midi) ||
       this.latchedNotes.has(midi)
     );
   }
@@ -184,6 +314,7 @@ export class UnifiedMidiController {
     this.heldQwertyKeyToMidi.forEach((m) => out.add(m));
     this.heldPointers.forEach((m) => out.add(m));
     this.sustainedNotes.forEach((m) => out.add(m));
+    this.sostenutoNotes.forEach((m) => out.add(m));
     this.latchedNotes.forEach((m) => out.add(m));
     return Array.from(out).sort((a, b) => a - b);
   }
@@ -579,9 +710,9 @@ export class UnifiedMidiController {
       const midi = clampMidi(data1);
       const noteName = midiToNoteLabel(midi);
       this.heldMidi.delete(midi);
-      if (this.sustainDown) {
+      if (this.isPedalActive('sustain')) {
         this.sustainedNotes.add(midi);
-      } else if (!this._isSounding(midi)) {
+      } else if (!this.sostenutoNotes.has(midi) && !this._isSounding(midi)) {
         this._emit('onNoteOff', { midi, channel, noteName, source: 'midi', deviceName, inputId });
       }
       const signalPayload = {
@@ -601,35 +732,34 @@ export class UnifiedMidiController {
       return;
     }
 
-    // Control Change 64: Sustain Pedal (0xB0..0xBF, data1 === 64)
-    if (command === 0xb0 && data1 === 64) {
+    // Control Change: Sustain (CC64), Sostenuto (CC66), Soft / Una Corda (CC67), All Notes Off (CC120/123)
+    if (command === 0xb0) {
+      if (data1 === 120 || data1 === 123) {
+        this.releaseAll();
+        return;
+      }
+      const ccPedalMap = {
+        64: { name: 'sustain', label: 'Sustain' },
+        66: { name: 'sostenuto', label: 'Sostenuto' },
+        67: { name: 'soft', label: 'Soft' },
+      };
+      const entry = ccPedalMap[data1];
+      if (!entry) return;
+
       const isDown = data2 >= 64;
       const signalPayload = {
         source: 'midi',
-        type: 'cc64',
+        type: `cc${data1}`,
         channel,
         down: isDown,
         deviceName,
         inputId,
-        label: `Tín hiệu MIDI: Ch${channel} · Sustain ${isDown ? 'ON' : 'OFF'}`,
+        label: `Tín hiệu MIDI: Ch${channel} · ${entry.label} ${isDown ? 'ON' : 'OFF'}`,
         at: Date.now(),
       };
       this.lastMidiSignal = signalPayload;
       this._emit('onSignal', signalPayload);
-
-      if (isDown === this.sustainDown) return;
-      this.sustainDown = isDown;
-      this._emit('onSustainChange', { sustainDown: this.sustainDown, channel, source: 'midi' });
-      if (!isDown && this.sustainedNotes.size > 0) {
-        const toRelease = Array.from(this.sustainedNotes);
-        this.sustainedNotes.clear();
-        toRelease.forEach((midi) => {
-          if (!this._isPhysicalHeldElsewhere(midi) && !this.latchedNotes.has(midi)) {
-            this._emit('onNoteOff', { midi, source: 'sustain' });
-          }
-        });
-      }
-      this._emitActiveSnapshot();
+      this.setPedal(entry.name, isDown, 'midi', { channel });
     }
   }
 
@@ -660,9 +790,9 @@ export class UnifiedMidiController {
     if (prevMidi === m) return { latched: false };
     if (prevMidi !== undefined) {
       this.heldPointers.delete(pointerId);
-      if (this.sustainDown) {
+      if (this.isPedalActive('sustain')) {
         this.sustainedNotes.add(prevMidi);
-      } else if (!this._isSounding(prevMidi)) {
+      } else if (!this.sostenutoNotes.has(prevMidi) && !this._isSounding(prevMidi)) {
         this._emit('onNoteOff', { midi: prevMidi, source: 'pointer' });
       }
     }
@@ -683,28 +813,67 @@ export class UnifiedMidiController {
     const m = this.heldPointers.get(pointerId);
     this.heldPointers.delete(pointerId);
 
-    if (this.sustainDown) {
+    if (this.isPedalActive('sustain')) {
       this.sustainedNotes.add(m);
-    } else if (!this._isSounding(m)) {
+    } else if (!this.sostenutoNotes.has(m) && !this._isSounding(m)) {
       this._emit('onNoteOff', { midi: m, source: 'pointer' });
     }
     this._emitActiveSnapshot();
   }
 
   // ==========================================================================
-  // Bàn phím Máy tính PC (QWERTY 2 Quãng tám)
+  // Bàn phím Máy tính PC (QWERTY 2 Quãng tám + Phím tắt 4 Bàn đạp A / F / S / Space)
   // ==========================================================================
   _bindKeyboardListeners() {
     if (this._keyboardBound || typeof window === 'undefined') return;
     this._keyboardBound = true;
 
     window.addEventListener('keydown', (e) => {
-      if (!this.qwertyEnabled || !this._qwertyActiveCheck()) return;
-      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       const tag = (e.target && e.target.tagName) || '';
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) {
+        return;
+      }
 
       const key = String(e.key || '').toLowerCase();
+      if (this._pedalShortcutsCheck()) {
+        if (e.code === 'Space') {
+          e.preventDefault();
+          if (!e.repeat) {
+            this._unlockAudioOnMidi();
+            this.setPedal('sustain', true, 'keyboard');
+          }
+          return;
+        }
+        if (key === 'a') {
+          e.preventDefault();
+          if (!e.repeat) {
+            this._unlockAudioOnMidi();
+            this.setPedal('soft', true, 'keyboard');
+          }
+          return;
+        }
+        if (key === 'f') {
+          e.preventDefault();
+          if (!e.repeat) {
+            this._unlockAudioOnMidi();
+            this.togglePedalLock('felt', 'keyboard');
+          }
+          return;
+        }
+        if (key === 's') {
+          e.preventDefault();
+          if (!e.repeat) {
+            this._unlockAudioOnMidi();
+            this.setPedal('sostenuto', true, 'keyboard');
+          }
+          return;
+        }
+      }
+
+      if (!this.qwertyEnabled || !this._qwertyActiveCheck()) return;
+      if (e.repeat) return;
+
       const offset = QWERTY_NOTE_MAP[key];
       if (offset === undefined) return;
 
@@ -724,13 +893,29 @@ export class UnifiedMidiController {
 
     window.addEventListener('keyup', (e) => {
       const key = String(e.key || '').toLowerCase();
+      if (this._pedalShortcutsCheck()) {
+        if (e.code === 'Space') {
+          e.preventDefault();
+          this.setPedal('sustain', false, 'keyboard');
+          return;
+        }
+        if (key === 'a') {
+          this.setPedal('soft', false, 'keyboard');
+          return;
+        }
+        if (key === 's') {
+          this.setPedal('sostenuto', false, 'keyboard');
+          return;
+        }
+      }
+
       if (!this.heldQwertyKeyToMidi.has(key)) return;
       const midi = this.heldQwertyKeyToMidi.get(key);
       this.heldQwertyKeyToMidi.delete(key);
 
-      if (this.sustainDown) {
+      if (this.isPedalActive('sustain')) {
         this.sustainedNotes.add(midi);
-      } else if (!this._isSounding(midi)) {
+      } else if (!this.sostenutoNotes.has(midi) && !this._isSounding(midi)) {
         this._emit('onNoteOff', { midi, source: 'qwerty', key });
       }
       this._emitActiveSnapshot();
@@ -747,11 +932,14 @@ export class UnifiedMidiController {
     this.heldQwertyKeyToMidi.clear();
     this.heldPointers.clear();
     this.sustainedNotes.clear();
+    this.sostenutoNotes.clear();
     this.latchedNotes.clear();
-    if (this.sustainDown) {
-      this.sustainDown = false;
-      this._emit('onSustainChange', { sustainDown: false, source: 'reset' });
-    }
+    // Reset lực nhấn tạm thời trên các bàn đạp (vẫn giữ trạng thái khóa Felt mặc định)
+    this.pedals.soft.down = false;
+    this.pedals.felt.down = false;
+    this.pedals.sostenuto.down = false;
+    this.pedals.sustain.down = false;
+    this._emitPedalSnapshot('reset');
     active.forEach((midi) => {
       this._emit('onNoteOff', { midi, source: 'reset' });
     });
