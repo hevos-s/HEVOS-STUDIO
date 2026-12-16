@@ -3,8 +3,8 @@
 // 4 Chế độ: Luyện từng nốt · Luyện nốt chạy · Ôn tập nốt sai · Tra cứu nốt
 // ============================================================================
 
-import { KEY_OPTIONS, SCALES, generateVoicedProgression, midiToFreq, midiToNoteName } from './theory.js?v=47';
-import { getQwertyLabelForMidi } from './midiController.js?v=47';
+import { KEY_OPTIONS, SCALES, generateVoicedProgression, midiToFreq, midiToNoteName } from './theory.js?v=48';
+import { getQwertyLabelForMidi } from './midiController.js?v=48';
 import {
   FALLING_NOTES_SONGS,
   PIANO_CHORD_PROGRESSIONS,
@@ -13,12 +13,12 @@ import {
   detectChordFromMidis,
   doesActiveMatchChord,
   getScaleGuideInfo,
-} from './musicTheory.js?v=47';
+} from './musicTheory.js?v=48';
 import {
   generateEarQuestion,
   loadEarStats,
   saveEarOutcome,
-} from './earTraining.js?v=47';
+} from './earTraining.js?v=48';
 import {
   ALL_LESSONS,
   CURRICULUM_STAGES,
@@ -30,9 +30,9 @@ import {
   recordLessonExerciseScore,
   resetTheoryProgress,
   setLastLessonId,
-} from './curriculumData.js?v=47';
-import { TheoryExerciseRunner } from './theoryExercises.js?v=47';
-import { bindTheoryDiagrams, renderTheoryDiagramHtml } from './theoryDiagrams.js?v=47';
+} from './curriculumData.js?v=48';
+import { TheoryExerciseRunner } from './theoryExercises.js?v=48';
+import { bindTheoryDiagrams, renderTheoryDiagramHtml } from './theoryDiagrams.js?v=48';
 import {
   CLEF_META,
   KEYBOARD_MAP,
@@ -49,12 +49,13 @@ import {
   pickRandomNote,
   recordTrainerOutcome,
   saveTrainerSessionSummary,
-} from './trainerData.js?v=47';
+} from './trainerData.js?v=48';
 import {
   ScrollingStaffView,
   renderReferenceStaff,
   renderSingleNoteStaff,
-} from './staffRenderer.js?v=47';
+} from './staffRenderer.js?v=48';
+import { RhythmTrainer } from './rhythmTrainer.js?v=48';
 
 function escapeHtml(str) {
   return String(str).replace(/[&<>"']/g, (c) => ({
@@ -91,6 +92,7 @@ export class MusicTrainer {
     this.activeLessonId = savedProg.lastLessonId || '1.1';
     this.mobileTocOpen = false;
     this.exerciseRunner = null;
+    this.rhythmTrainer = null;
     this._demoTimers = [];
 
     this.pianoConfig = {
@@ -246,14 +248,23 @@ export class MusicTrainer {
         });
       }
 
-      // Audio-First Hook: phát/ngắt Sampler ngay trên cùng tick sự kiện trước khi vẽ DOM
+      // Audio-First Hook: phát/ngắt Sampler (hoặc gõ nhịp Tiết Tấu) ngay trên cùng tick sự kiện trước khi vẽ DOM
       this.midi.setLiveAudioHook?.({
         onNoteOn: (midi, velocity, source) => {
           if (!this.isSectionActive) return false;
+          if (this.view === 'rhythm' && this.rhythmTrainer) {
+            if (source === 'midi') {
+              this.rhythmTrainer.handleTap('midi', velocity);
+            }
+            return true;
+          }
           const canLiveSample =
             this.view === 'piano-room' ||
             (this.view === 'academy' && this.academySubView !== 'exercise' && source === 'midi') ||
-            (source === 'midi' && this.view !== 'academy' && this.view !== 'ear-training');
+            (source === 'midi' &&
+              this.view !== 'academy' &&
+              this.view !== 'ear-training' &&
+              this.view !== 'rhythm');
           if (!canLiveSample) return false;
           return Boolean(
             this.audio.triggerLiveSampledNoteOn?.(midi, velocity, this.pianoConfig.timbre)
@@ -261,6 +272,7 @@ export class MusicTrainer {
         },
         onNoteOff: (midi) => {
           if (!this.isSectionActive) return false;
+          if (this.view === 'rhythm') return true;
           if (this.view === 'academy' && this.academySubView === 'exercise' && this.exerciseRunner) {
             return false;
           }
@@ -333,7 +345,8 @@ export class MusicTrainer {
         this.view === 'academy' ||
         this.view === 'home' ||
         this.view === 'piano-room' ||
-        this.view === 'ear-training'
+        this.view === 'ear-training' ||
+        this.view === 'rhythm'
       ) {
         this.render();
       }
@@ -407,6 +420,10 @@ export class MusicTrainer {
       this.exerciseRunner.destroy();
       this.exerciseRunner = null;
     }
+    if (this.rhythmTrainer) {
+      this.rhythmTrainer.destroy();
+      this.rhythmTrainer = null;
+    }
     this._stopChordWaitTimers();
     this._stopFallingLoop();
     this.falling.playing = false;
@@ -424,7 +441,15 @@ export class MusicTrainer {
   // ==========================================================================
   _bindKeyboardShortcuts() {
     this._onKeyDown = (e) => {
-      if (!this.isSectionActive || this.view === 'academy' || this.view === 'piano-room' || this.view === 'ear-training') return;
+      if (
+        !this.isSectionActive ||
+        this.view === 'academy' ||
+        this.view === 'piano-room' ||
+        this.view === 'ear-training' ||
+        this.view === 'rhythm'
+      ) {
+        return;
+      }
       if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
       const tag = (e.target && e.target.tagName) || '';
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -460,6 +485,10 @@ export class MusicTrainer {
       this.exerciseRunner.destroy();
       this.exerciseRunner = null;
     }
+    if (this.view !== 'rhythm' && this.rhythmTrainer) {
+      this.rhythmTrainer.destroy();
+      this.rhythmTrainer = null;
+    }
 
     if (this.view === 'academy') {
       this._renderAcademy();
@@ -467,6 +496,8 @@ export class MusicTrainer {
       this._renderPianoRoom();
     } else if (this.view === 'ear-training') {
       this._renderEarTraining();
+    } else if (this.view === 'rhythm') {
+      this._renderRhythmView();
     } else if (this.view === 'home') {
       this._renderHome();
     } else if (this.view === 'setup-single') {
@@ -1898,12 +1929,14 @@ export class MusicTrainer {
 
   _renderTopSectionTabsHtml() {
     const isAcademy = this.view === 'academy';
+    const isRhythm = this.view === 'rhythm';
     const isPiano = this.view === 'piano-room';
     const isEar = this.view === 'ear-training';
-    const isStaff = !isAcademy && !isPiano && !isEar;
+    const isStaff = !isAcademy && !isRhythm && !isPiano && !isEar;
 
-    const practiceNavHtml = !isAcademy
-      ? `
+    const practiceNavHtml =
+      !isAcademy && !isRhythm
+        ? `
         <div class="practice-space-nav" role="tablist" aria-label="Công cụ trong Phòng tập Tự do">
           <button type="button" class="prac-pill${isPiano && this.pianoSubMode === 'free' ? ' active' : ''}" data-practice-target="piano:free">
             🎹 Chơi tự do &amp; Dò Hợp âm
@@ -1922,16 +1955,20 @@ export class MusicTrainer {
           </button>
         </div>
       `
-      : '';
+        : '';
 
+    const isPracticeSpace = !isAcademy && !isRhythm;
     return `
       <div class="trainer-space-header">
-        <div class="trainer-top-tabs trainer-space-tabs" role="tablist" aria-label="Không gian Học viện và Phòng tập Tự do">
+        <div class="trainer-top-tabs trainer-space-tabs" role="tablist" aria-label="Không gian Học viện, Phòng tập Tự do và Luyện Tiết Tấu">
           <button type="button" class="seg-btn${isAcademy ? ' active' : ''}" data-trainer-space="academy" role="tab" aria-selected="${isAcademy}">
             🎓 Lộ trình Sáng tác <span class="desktop-only">(6 Chặng · 18 Bài)</span>
           </button>
-          <button type="button" class="seg-btn${!isAcademy ? ' active' : ''}" data-trainer-space="practice" role="tab" aria-selected="${!isAcademy}">
-            🎹 Phòng tập Tự do <span class="desktop-only">(MIDI &amp; Công cụ)</span>
+          <button type="button" class="seg-btn${isPracticeSpace ? ' active' : ''}" data-trainer-space="practice" role="tab" aria-selected="${isPracticeSpace}">
+            🎹 Phòng tập Tự do <span class="desktop-only">(88 Phím &amp; MIDI)</span>
+          </button>
+          <button type="button" class="seg-btn${isRhythm ? ' active' : ''}" data-trainer-space="rhythm" role="tab" aria-selected="${isRhythm}">
+            🥁 Luyện Tiết Tấu <span class="desktop-only">(10 Bài · ms)</span>
           </button>
         </div>
         ${practiceNavHtml}
@@ -1952,8 +1989,17 @@ export class MusicTrainer {
           if (this.midi && typeof this.midi.refreshInputs === 'function') {
             this.midi.refreshInputs().catch(() => {});
           }
+        } else if (space === 'rhythm') {
+          if (this.view === 'rhythm') return;
+          this.stopActiveSession();
+          this.view = 'rhythm';
+          this.render();
+          this._updateDeviceBarStatus();
+          if (this.midi && typeof this.midi.refreshInputs === 'function') {
+            this.midi.refreshInputs().catch(() => {});
+          }
         } else {
-          if (this.view !== 'academy') return;
+          if (this.view !== 'academy' && this.view !== 'rhythm') return;
           this.stopActiveSession();
           this.view = 'piano-room';
           this.pianoSubMode = 'free';
@@ -3352,6 +3398,13 @@ export class MusicTrainer {
     if (!evt || !Number.isFinite(evt.midi)) return;
     if (!this.isSectionActive) return;
 
+    if (this.view === 'rhythm') {
+      if (evt.source === 'midi' && !evt.audioHandled && this.rhythmTrainer) {
+        this.rhythmTrainer.handleTap('midi', evt.velocity);
+      }
+      return;
+    }
+
     if (this.view === 'academy') {
       if (this.academySubView === 'exercise' && this.exerciseRunner) {
         this.exerciseRunner.handleNoteOn(evt.midi, evt.velocity);
@@ -4179,6 +4232,32 @@ export class MusicTrainer {
         this._renderEarTraining();
       });
     });
+  }
+
+  // ==========================================================================
+  // 11B. LUYỆN TIẾT TẤU & CẢM NHỊP (RHYTHM & GROOVE TRAINER)
+  // ==========================================================================
+  _renderRhythmView() {
+    if (this.rhythmTrainer) {
+      this.rhythmTrainer.destroy();
+      this.rhythmTrainer = null;
+    }
+    this.root.innerHTML = `
+      <div class="trainer-shell">
+        ${this._renderDeviceBarHtml()}
+        ${this._renderTopSectionTabsHtml()}
+        <div id="rhythm-trainer-mount" class="rhythm-trainer-mount"></div>
+      </div>
+    `;
+    this._bindTopSectionTabsEvents();
+    this._bindDeviceBarEvents();
+    this._updateDeviceBarStatus();
+    const mountEl = this.root.querySelector('#rhythm-trainer-mount');
+    if (mountEl) {
+      this.rhythmTrainer = new RhythmTrainer(mountEl, {
+        audioEngine: this.audio,
+      });
+    }
   }
 
   // ==========================================================================

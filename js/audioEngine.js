@@ -3,9 +3,9 @@
 // 4 kiểu đệm, Nhịp trống, Giai điệu, Giọng thu nháp, Mixer 4 kênh & Xuất Audio
 // ============================================================================
 
-import { buildBarChordEvents, midiToToneNote } from './theory.js?v=47';
-import { getSeqPresetById } from './stepSequencer.js?v=47';
-import { pianoEngine } from './pianoEngine.js?v=47';
+import { buildBarChordEvents, midiToToneNote } from './theory.js?v=48';
+import { getSeqPresetById } from './stepSequencer.js?v=48';
+import { pianoEngine } from './pianoEngine.js?v=48';
 
 const getToneContext = (Tone) =>
   Tone && typeof Tone.getContext === 'function' ? Tone.getContext() : Tone?.context;
@@ -756,6 +756,7 @@ class AudioEngine {
     this._heldStudioMidis = new Set();
     this.trainerWrongSynth = null;
     this.trainerClickSynth = null;
+    this.rhythmWoodSynth = null;
 
     // Thu nháp MIDI cũ (single track legacy)
     this.vocalPlayer = null;
@@ -812,6 +813,7 @@ class AudioEngine {
       rimClick: -1,
       hat: -1,
       click: -1,
+      rhythmWood: -1,
     };
   }
 
@@ -1202,21 +1204,35 @@ class AudioEngine {
   }
 
   _ensureTrainerSynths() {
-    if (this.trainerWrongSynth && this.trainerClickSynth) return;
+    if (this.trainerWrongSynth && this.trainerClickSynth && this.rhythmWoodSynth) return;
     const Tone = window.Tone;
     if (!Tone || !this.masterBus) return;
 
-    this.trainerWrongSynth = new Tone.Synth({
-      oscillator: { type: 'triangle' },
-      envelope: { attack: 0.008, decay: 0.09, sustain: 0, release: 0.08 },
-      volume: -10,
-    }).connect(this.masterBus);
+    if (!this.trainerWrongSynth) {
+      this.trainerWrongSynth = new Tone.Synth({
+        oscillator: { type: 'triangle' },
+        envelope: { attack: 0.008, decay: 0.09, sustain: 0, release: 0.08 },
+        volume: -10,
+      }).connect(this.masterBus);
+    }
 
-    this.trainerClickSynth = new Tone.Synth({
-      oscillator: { type: 'sine' },
-      envelope: { attack: 0.004, decay: 0.03, sustain: 0, release: 0.04 },
-      volume: -10,
-    }).connect(this.masterBus);
+    if (!this.trainerClickSynth) {
+      this.trainerClickSynth = new Tone.Synth({
+        oscillator: { type: 'sine' },
+        envelope: { attack: 0.004, decay: 0.03, sustain: 0, release: 0.04 },
+        volume: -10,
+      }).connect(this.masterBus);
+    }
+
+    if (!this.rhythmWoodSynth) {
+      this.rhythmWoodSynth = new Tone.MembraneSynth({
+        pitchDecay: 0.012,
+        octaves: 2.5,
+        oscillator: { type: 'triangle' },
+        envelope: { attack: 0.001, decay: 0.042, sustain: 0, release: 0.015 },
+        volume: -9,
+      }).connect(this.masterBus);
+    }
   }
 
   _isSampledTrainerTimbre(timbreId) {
@@ -2952,6 +2968,74 @@ class AudioEngine {
         accent ? 0.72 : 0.45
       );
     } catch (_) {}
+  }
+
+  playRhythmMetronome(isDownbeat = false, requestedTime = null) {
+    this.unlockSync();
+    if (!this.initialized) {
+      this.ensureReady()
+        .then(() => {
+          this._ensureTrainerSynths();
+          const t = this._nextSafeTime('click', getToneNow(window.Tone));
+          this.trainerClickSynth?.triggerAttackRelease(
+            isDownbeat ? 'C6' : 'G5',
+            '32n',
+            t,
+            isDownbeat ? 0.72 : 0.44
+          );
+        })
+        .catch(() => {});
+      return;
+    }
+    this._ensureTrainerSynths();
+    const imm =
+      window.Tone && typeof window.Tone.immediate === 'function'
+        ? window.Tone.immediate()
+        : getToneNow(window.Tone);
+    const t = this._nextSafeTime('click', Number.isFinite(requestedTime) ? requestedTime : imm);
+    try {
+      this.trainerClickSynth?.triggerAttackRelease(
+        isDownbeat ? 'C6' : 'G5',
+        '32n',
+        t,
+        isDownbeat ? 0.72 : 0.44
+      );
+    } catch (_) {}
+  }
+
+  playRhythmTap({ soundMode = 'rimshot', accent = false, velocity = 0.85, chordMidis = null } = {}) {
+    this.unlockSync();
+    const vel = Number.isFinite(velocity) ? Math.max(0.15, Math.min(0.95, velocity)) : 0.85;
+    const triggerNow = () => {
+      this._ensureTrainerSynths();
+      const imm =
+        window.Tone && typeof window.Tone.immediate === 'function'
+          ? window.Tone.immediate()
+          : getToneNow(window.Tone);
+
+      if (soundMode === 'piano' && pianoEngine.isLoaded()) {
+        const notes =
+          Array.isArray(chordMidis) && chordMidis.length > 0 ? chordMidis : [63, 67, 70, 74];
+        pianoEngine.setFeltMode(true);
+        notes.forEach((m) => {
+          if (Number.isFinite(m)) {
+            pianoEngine.triggerAttackRelease(Math.round(m), 0.36, imm, vel * 0.85);
+          }
+        });
+        return;
+      }
+
+      const t = this._nextSafeTime('rhythmWood', imm);
+      try {
+        this.rhythmWoodSynth?.triggerAttackRelease(accent ? 'G5' : 'D5', 0.04, t, vel);
+      } catch (_) {}
+    };
+
+    if (!this.initialized) {
+      this.ensureReady().then(triggerNow).catch(() => {});
+      return;
+    }
+    triggerNow();
   }
 
   stopTrainerAudio() {

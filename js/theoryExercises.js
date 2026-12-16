@@ -9,13 +9,13 @@ import {
   midiToNoteName,
   pcToNoteName,
   shouldPreferFlats,
-} from './theory.js?v=47';
-import { getQwertyLabelForMidi } from './midiController.js?v=47';
+} from './theory.js?v=48';
+import { getQwertyLabelForMidi } from './midiController.js?v=48';
 import {
   detectChordFromMidis,
   doesActiveMatchChord,
   getScaleGuideInfo,
-} from './musicTheory.js?v=47';
+} from './musicTheory.js?v=48';
 
 function escapeHtml(str) {
   return String(str || '').replace(/[&<>"']/g, (c) => ({
