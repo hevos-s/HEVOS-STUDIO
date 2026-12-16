@@ -3,9 +3,9 @@
 // 4 kiểu đệm, Nhịp trống, Giai điệu, Giọng thu nháp, Mixer 4 kênh & Xuất Audio
 // ============================================================================
 
-import { buildBarChordEvents, midiToToneNote } from './theory.js?v=46';
-import { getSeqPresetById } from './stepSequencer.js?v=46';
-import { pianoEngine } from './pianoEngine.js?v=46';
+import { buildBarChordEvents, midiToToneNote } from './theory.js?v=47';
+import { getSeqPresetById } from './stepSequencer.js?v=47';
+import { pianoEngine } from './pianoEngine.js?v=47';
 
 const getToneContext = (Tone) =>
   Tone && typeof Tone.getContext === 'function' ? Tone.getContext() : Tone?.context;
@@ -1303,6 +1303,26 @@ class AudioEngine {
     if (!this._isSampledTrainerTimbre(timbre)) return false;
     this._activeTrainerNotes.delete(rounded);
     pianoEngine.triggerLiveNoteOff(rounded);
+    return true;
+  }
+
+  triggerLiveSampledReleaseMany(midis = []) {
+    if (!this.initialized || !pianoEngine.isLoaded() || !Array.isArray(midis) || midis.length === 0) {
+      return false;
+    }
+    const sampledToRelease = [];
+    midis.forEach((raw) => {
+      if (!Number.isFinite(raw)) return;
+      const rounded = Math.max(21, Math.min(108, Math.round(raw)));
+      this._heldTrainerMidis.delete(rounded);
+      const timbre = this._activeTrainerNotes.get(rounded) || this.trainerTimbre || 'u4_felt';
+      if (this._isSampledTrainerTimbre(timbre)) {
+        this._activeTrainerNotes.delete(rounded);
+        sampledToRelease.push(rounded);
+      }
+    });
+    if (sampledToRelease.length === 0) return false;
+    pianoEngine.triggerLiveReleaseMany(sampledToRelease);
     return true;
   }
 
@@ -3653,7 +3673,7 @@ class AudioEngine {
       if (!pianoEngine.isLoaded()) {
         throw new Error(pianoEngine.lastError || 'Chưa nạp được 21 mẫu Piano thu thật trong ./assets/samples/piano/');
       }
-      pianoSamples = pianoEngine.getDecodedSampleList();
+      pianoSamples = await pianoEngine.loadOfflineSampleList();
     }
 
     const rawBuf =

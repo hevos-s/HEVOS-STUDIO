@@ -3,8 +3,8 @@
 // 4 Chế độ: Luyện từng nốt · Luyện nốt chạy · Ôn tập nốt sai · Tra cứu nốt
 // ============================================================================
 
-import { KEY_OPTIONS, SCALES, generateVoicedProgression, midiToFreq, midiToNoteName } from './theory.js?v=46';
-import { getQwertyLabelForMidi } from './midiController.js?v=46';
+import { KEY_OPTIONS, SCALES, generateVoicedProgression, midiToFreq, midiToNoteName } from './theory.js?v=47';
+import { getQwertyLabelForMidi } from './midiController.js?v=47';
 import {
   FALLING_NOTES_SONGS,
   PIANO_CHORD_PROGRESSIONS,
@@ -13,12 +13,12 @@ import {
   detectChordFromMidis,
   doesActiveMatchChord,
   getScaleGuideInfo,
-} from './musicTheory.js?v=46';
+} from './musicTheory.js?v=47';
 import {
   generateEarQuestion,
   loadEarStats,
   saveEarOutcome,
-} from './earTraining.js?v=46';
+} from './earTraining.js?v=47';
 import {
   ALL_LESSONS,
   CURRICULUM_STAGES,
@@ -30,9 +30,9 @@ import {
   recordLessonExerciseScore,
   resetTheoryProgress,
   setLastLessonId,
-} from './curriculumData.js?v=46';
-import { TheoryExerciseRunner } from './theoryExercises.js?v=46';
-import { bindTheoryDiagrams, renderTheoryDiagramHtml } from './theoryDiagrams.js?v=46';
+} from './curriculumData.js?v=47';
+import { TheoryExerciseRunner } from './theoryExercises.js?v=47';
+import { bindTheoryDiagrams, renderTheoryDiagramHtml } from './theoryDiagrams.js?v=47';
 import {
   CLEF_META,
   KEYBOARD_MAP,
@@ -49,12 +49,12 @@ import {
   pickRandomNote,
   recordTrainerOutcome,
   saveTrainerSessionSummary,
-} from './trainerData.js?v=46';
+} from './trainerData.js?v=47';
 import {
   ScrollingStaffView,
   renderReferenceStaff,
   renderSingleNoteStaff,
-} from './staffRenderer.js?v=46';
+} from './staffRenderer.js?v=47';
 
 function escapeHtml(str) {
   return String(str).replace(/[&<>"']/g, (c) => ({
@@ -265,6 +265,13 @@ export class MusicTrainer {
             return false;
           }
           return Boolean(this.audio.triggerLiveSampledNoteOff?.(midi));
+        },
+        onNotesOffBatch: (midis) => {
+          if (!this.isSectionActive) return false;
+          if (this.view === 'academy' && this.academySubView === 'exercise' && this.exerciseRunner) {
+            return false;
+          }
+          return Boolean(this.audio.triggerLiveSampledReleaseMany?.(midis));
         },
         onPedalChange: (pedals) => {
           if (!pedals) return;

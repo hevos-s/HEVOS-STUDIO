@@ -4,8 +4,8 @@
 // - Đồng bộ phát nhạc gốc với đèn Hợp âm, tua theo ô hợp âm & đẩy sang Beat / Đàn / Playlist
 // ============================================================================
 
-import { detectKeyFromAudioBuffer } from './autoTune.js?v=46';
-import { SCALES, getScaleSet, pcToNoteName, shouldPreferFlats } from './theory.js?v=46';
+import { detectKeyFromAudioBuffer } from './autoTune.js?v=47';
+import { SCALES, getScaleSet, pcToNoteName, shouldPreferFlats } from './theory.js?v=47';
 
 const FLAT_PREF_ROOTS = new Set([1, 3, 5, 6, 8, 10]);
 

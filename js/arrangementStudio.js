@@ -8,7 +8,7 @@
 // - Tích hợp StemAnalyzerStudio: Phân tích Hợp âm, Tông & BPM 100% Browser-Native
 // ============================================================================
 
-import { StemAnalyzerStudio } from './stemAnalyzer.js?v=46';
+import { StemAnalyzerStudio } from './stemAnalyzer.js?v=47';
 
 export const MASTERING_PRESETS = [
   {

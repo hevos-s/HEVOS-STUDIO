@@ -142,7 +142,7 @@ export class UnifiedMidiController {
   }
 
   _applyPedalTransition(name, wasActive, nowActive, source = 'ui', extra = {}) {
-    // Audio-First: cập nhật trạng thái pedal & nhả tiếng ngay trước khi vẽ DOM
+    // Audio-First: cập nhật trạng thái pedal & nhả tiếng đồng loạt 1 lệnh trước khi vẽ DOM
     const statesImmediate = this.getPedalStates();
     try {
       this._liveAudioHook?.onPedalChange?.(statesImmediate, name, source);
@@ -155,34 +155,54 @@ export class UnifiedMidiController {
         const toRelease = Array.from(this.sostenutoNotes);
         this.sostenutoNotes.clear();
         const sustainOn = this.isPedalActive('sustain');
+        const batchRelease = [];
         toRelease.forEach((midi) => {
           if (!this._isPhysicalHeldElsewhere(midi) && !this.latchedNotes.has(midi)) {
             if (sustainOn) {
               this.sustainedNotes.add(midi);
             } else {
-              const audioHandled = Boolean(this._liveAudioHook?.onNoteOff?.(midi, 'sostenuto'));
-              this._emit('onNoteOff', { midi, source: 'sostenuto', audioHandled });
+              batchRelease.push(midi);
             }
           }
         });
+        if (batchRelease.length > 0) {
+          const batchHandled = Boolean(
+            this._liveAudioHook?.onNotesOffBatch?.(batchRelease, 'sostenuto')
+          );
+          batchRelease.forEach((midi) => {
+            const audioHandled = batchHandled
+              ? true
+              : Boolean(this._liveAudioHook?.onNoteOff?.(midi, 'sostenuto'));
+            this._emit('onNoteOff', { midi, source: 'sostenuto', audioHandled });
+          });
+        }
       }
     } else if (name === 'sustain') {
       if (wasActive && !nowActive) {
         const hadSustained = this.sustainedNotes.size > 0;
         if (hadSustained) {
-          this._emit('onSustainRelease', { source });
           const toRelease = Array.from(this.sustainedNotes);
           this.sustainedNotes.clear();
-          toRelease.forEach((midi) => {
-            if (
+          const batchRelease = toRelease.filter(
+            (midi) =>
               !this._isPhysicalHeldElsewhere(midi) &&
               !this.latchedNotes.has(midi) &&
               !this.sostenutoNotes.has(midi)
-            ) {
-              const audioHandled = Boolean(this._liveAudioHook?.onNoteOff?.(midi, 'sustain'));
+          );
+          if (batchRelease.length > 0) {
+            const batchHandled = Boolean(
+              this._liveAudioHook?.onNotesOffBatch?.(batchRelease, 'sustain')
+            );
+            this._emit('onSustainRelease', { source });
+            batchRelease.forEach((midi) => {
+              const audioHandled = batchHandled
+                ? true
+                : Boolean(this._liveAudioHook?.onNoteOff?.(midi, 'sustain'));
               this._emit('onNoteOff', { midi, source: 'sustain', audioHandled });
-            }
-          });
+            });
+          } else {
+            this._emit('onSustainRelease', { source });
+          }
         }
       }
     }
