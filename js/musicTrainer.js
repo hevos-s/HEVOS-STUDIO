@@ -3,8 +3,8 @@
 // 4 Chế độ: Luyện từng nốt · Luyện nốt chạy · Ôn tập nốt sai · Tra cứu nốt
 // ============================================================================
 
-import { KEY_OPTIONS, SCALES, generateVoicedProgression, midiToFreq, midiToNoteName } from './theory.js?v=45';
-import { getQwertyLabelForMidi } from './midiController.js?v=45';
+import { KEY_OPTIONS, SCALES, generateVoicedProgression, midiToFreq, midiToNoteName } from './theory.js?v=46';
+import { getQwertyLabelForMidi } from './midiController.js?v=46';
 import {
   FALLING_NOTES_SONGS,
   PIANO_CHORD_PROGRESSIONS,
@@ -13,12 +13,12 @@ import {
   detectChordFromMidis,
   doesActiveMatchChord,
   getScaleGuideInfo,
-} from './musicTheory.js?v=45';
+} from './musicTheory.js?v=46';
 import {
   generateEarQuestion,
   loadEarStats,
   saveEarOutcome,
-} from './earTraining.js?v=45';
+} from './earTraining.js?v=46';
 import {
   ALL_LESSONS,
   CURRICULUM_STAGES,
@@ -30,9 +30,9 @@ import {
   recordLessonExerciseScore,
   resetTheoryProgress,
   setLastLessonId,
-} from './curriculumData.js?v=45';
-import { TheoryExerciseRunner } from './theoryExercises.js?v=45';
-import { bindTheoryDiagrams, renderTheoryDiagramHtml } from './theoryDiagrams.js?v=45';
+} from './curriculumData.js?v=46';
+import { TheoryExerciseRunner } from './theoryExercises.js?v=46';
+import { bindTheoryDiagrams, renderTheoryDiagramHtml } from './theoryDiagrams.js?v=46';
 import {
   CLEF_META,
   KEYBOARD_MAP,
@@ -49,12 +49,12 @@ import {
   pickRandomNote,
   recordTrainerOutcome,
   saveTrainerSessionSummary,
-} from './trainerData.js?v=45';
+} from './trainerData.js?v=46';
 import {
   ScrollingStaffView,
   renderReferenceStaff,
   renderSingleNoteStaff,
-} from './staffRenderer.js?v=45';
+} from './staffRenderer.js?v=46';
 
 function escapeHtml(str) {
   return String(str).replace(/[&<>"']/g, (c) => ({
@@ -245,7 +245,44 @@ export class MusicTrainer {
           sustain: ped.sustain.active,
         });
       }
+
+      // Audio-First Hook: phát/ngắt Sampler ngay trên cùng tick sự kiện trước khi vẽ DOM
+      this.midi.setLiveAudioHook?.({
+        onNoteOn: (midi, velocity, source) => {
+          if (!this.isSectionActive) return false;
+          const canLiveSample =
+            this.view === 'piano-room' ||
+            (this.view === 'academy' && this.academySubView !== 'exercise' && source === 'midi') ||
+            (source === 'midi' && this.view !== 'academy' && this.view !== 'ear-training');
+          if (!canLiveSample) return false;
+          return Boolean(
+            this.audio.triggerLiveSampledNoteOn?.(midi, velocity, this.pianoConfig.timbre)
+          );
+        },
+        onNoteOff: (midi) => {
+          if (!this.isSectionActive) return false;
+          if (this.view === 'academy' && this.academySubView === 'exercise' && this.exerciseRunner) {
+            return false;
+          }
+          return Boolean(this.audio.triggerLiveSampledNoteOff?.(midi));
+        },
+        onPedalChange: (pedals) => {
+          if (!pedals) return;
+          this.audio.setPianoPedalState?.({
+            soft: pedals.soft.active,
+            felt: pedals.felt.active,
+            sustain: pedals.sustain.active,
+          });
+        },
+      });
     }
+
+    this._pendingUiSnap = null;
+    this._uiRafId = null;
+    this._pendingSignal = null;
+    this._sigRafId = null;
+    this._pendingPedals = null;
+    this._pedRafId = null;
 
     this._unsubPianoStatus = this.audio.subscribePianoStatus?.((st) =>
       this._updatePianoStatusBadge(st)
@@ -2060,26 +2097,41 @@ export class MusicTrainer {
   }
 
   _flashMidiSignalLed(sig = null) {
-    const led = this.root.querySelector('#midi-signal-led');
-    const mon = this.root.querySelector('#midi-live-monitor');
-    const monLed = this.root.querySelector('#midi-mon-led');
-    const monText = this.root.querySelector('#midi-live-monitor-text');
-
     if (sig && sig.label) {
       this._lastMidiMonitorText = sig.label;
-      if (monText) monText.textContent = sig.label;
-      if (mon) mon.classList.add('has-signal');
     }
+    this._pendingSignal = sig;
+    if (this._sigRafId !== null) return;
+    this._sigRafId = requestAnimationFrame(() => {
+      this._sigRafId = null;
+      const latestSig = this._pendingSignal;
+      const led = this.root.querySelector('#midi-signal-led');
+      const mon = this.root.querySelector('#midi-live-monitor');
+      const monLed = this.root.querySelector('#midi-mon-led');
+      const monText = this.root.querySelector('#midi-live-monitor-text');
 
-    if (led) led.classList.add('is-pulse');
-    if (monLed) monLed.classList.add('is-pulse');
-    if (mon) mon.classList.add('is-flash');
-    clearTimeout(this._signalLedTimer);
-    this._signalLedTimer = setTimeout(() => {
-      if (led && led.isConnected) led.classList.remove('is-pulse');
-      if (monLed && monLed.isConnected) monLed.classList.remove('is-pulse');
-      if (mon && mon.isConnected) mon.classList.remove('is-flash');
-    }, 170);
+      if (latestSig && latestSig.label) {
+        if (monText) monText.textContent = latestSig.label;
+        if (mon) mon.classList.add('has-signal');
+      }
+
+      if (led) led.classList.add('is-pulse');
+      if (monLed) monLed.classList.add('is-pulse');
+      if (mon) mon.classList.add('is-flash');
+      clearTimeout(this._signalLedTimer);
+      this._signalLedTimer = setTimeout(() => {
+        if (led && led.isConnected) led.classList.remove('is-pulse');
+        if (monLed && monLed.isConnected) monLed.classList.remove('is-pulse');
+        if (mon && mon.isConnected) mon.classList.remove('is-flash');
+      }, 170);
+    });
+  }
+
+  _updateLatencyBadge() {
+    const latBadge = this.root.querySelector('#piano-latency-badge');
+    if (!latBadge || typeof this.audio.getHardwareLatencyInfo !== 'function') return;
+    const lat = this.audio.getHardwareLatencyInfo();
+    latBadge.textContent = `Độ trễ: ~${lat.totalMs}ms · Phản hồi tức thì`;
   }
 
   _renderPianoU4BarHtml() {
@@ -2094,6 +2146,7 @@ export class MusicTrainer {
         : 'Soft Pad Synth'
       : st.label;
     const badgeCls = isSynthetic ? 'ready' : st.state;
+    const lat = this.audio.getHardwareLatencyInfo?.() || { totalMs: 20 };
 
     const { dynamics, reverb, condition } = this.pianoConfig;
     const condLabel =
@@ -2106,6 +2159,10 @@ export class MusicTrainer {
             <span class="piano-engine-dot" aria-hidden="true"></span>
             <span id="piano-engine-badge-text">${escapeHtml(badgeLabel)}</span>
           </span>
+          <span id="piano-latency-badge" class="piano-latency-badge mono-val" title="Dùng tai nghe/loa có dây (tránh Bluetooth) để đạt độ trễ thấp nhất">
+            Độ trễ: ~${lat.totalMs}ms · Phản hồi tức thì
+          </span>
+          <span class="piano-latency-tip">🎧 Khuyên dùng tai nghe/loa có dây</span>
         </div>
 
         <div class="piano-u4-sliders" aria-label="Tinh chỉnh chất âm U4 Felt Piano">
@@ -2299,26 +2356,35 @@ export class MusicTrainer {
       sustain: pedals.sustain.active,
     });
 
-    // Đồng bộ tiếng đàn giữa U4 Felt I và Grand Piano khi bật/tắt bàn đạp Felt (không làm gián đoạn nếu đang dùng Rhodes/Pad)
-    if (
-      this.pianoConfig.timbre === 'u4_felt' ||
-      this.pianoConfig.timbre === 'grand_sampled' ||
-      this.pianoConfig.timbre === 'grand'
-    ) {
-      const nextTimbre = pedals.felt.active ? 'u4_felt' : 'grand_sampled';
-      if (this.pianoConfig.timbre !== nextTimbre) {
-        this.pianoConfig.timbre = nextTimbre;
-        this.audio.setTrainerTimbre(nextTimbre);
-        const sel = this.root.querySelector('#trainer-timbre-select');
-        if (sel) sel.value = nextTimbre;
-      }
-    }
+    this._pendingPedals = pedals;
+    if (this._pedRafId !== null) return;
+    this._pedRafId = requestAnimationFrame(() => {
+      this._pedRafId = null;
+      const latestPedals = this._pendingPedals;
+      if (!latestPedals) return;
 
-    this._syncVirtualPedalsUI(pedals);
-    this._updatePianoStatusBadge();
-    if (this.view === 'piano-room' && this.pianoSubMode === 'free') {
-      this._updateLiveChordHud();
-    }
+      // Đồng bộ tiếng đàn giữa U4 Felt I và Grand Piano khi bật/tắt bàn đạp Felt
+      if (
+        this.pianoConfig.timbre === 'u4_felt' ||
+        this.pianoConfig.timbre === 'grand_sampled' ||
+        this.pianoConfig.timbre === 'grand'
+      ) {
+        const nextTimbre = latestPedals.felt.active ? 'u4_felt' : 'grand_sampled';
+        if (this.pianoConfig.timbre !== nextTimbre) {
+          this.pianoConfig.timbre = nextTimbre;
+          this.audio.setTrainerTimbre(nextTimbre);
+          const sel = this.root.querySelector('#trainer-timbre-select');
+          if (sel) sel.value = nextTimbre;
+        }
+      }
+
+      this._syncVirtualPedalsUI(latestPedals);
+      this._updatePianoStatusBadge();
+      this._updateLatencyBadge();
+      if (this.view === 'piano-room' && this.pianoSubMode === 'free') {
+        this._updateLiveChordHud();
+      }
+    });
   }
 
   _renderPianoRoom() {
@@ -2409,6 +2475,7 @@ export class MusicTrainer {
     this._bindHybridKeyboardEvents();
     this._updateDeviceBarStatus();
     this._updatePianoStatusBadge();
+    this._updateLatencyBadge();
     this._syncVirtualPedalsUI();
     this._syncKeyboardScaleAndTargets();
     if (this.midi) {
@@ -3281,26 +3348,31 @@ export class MusicTrainer {
     if (this.view === 'academy') {
       if (this.academySubView === 'exercise' && this.exerciseRunner) {
         this.exerciseRunner.handleNoteOn(evt.midi, evt.velocity);
-      } else if (evt.source === 'midi') {
+      } else if (evt.source === 'midi' && !evt.audioHandled) {
         this.audio.trainerNoteOn(evt.midi, evt.velocity, this.pianoConfig.timbre).catch(() => {});
       }
       return;
     }
 
     if (this.view === 'piano-room') {
-      this.audio.trainerNoteOn(evt.midi, evt.velocity, this.pianoConfig.timbre).catch(() => {});
-      if (evt.source === 'midi' && this.pianoConfig.viewMode === 'scroll') {
-        this._maybeAutoScrollToMidi?.(evt.midi);
+      if (!evt.audioHandled) {
+        this.audio.trainerNoteOn(evt.midi, evt.velocity, this.pianoConfig.timbre).catch(() => {});
       }
       if (this.pianoSubMode === 'falling' && this.falling.playing) {
         this._handleFallingNoteInput(evt.midi);
       }
+      if (evt.source === 'midi' && this.pianoConfig.viewMode === 'scroll') {
+        requestAnimationFrame(() => this._maybeAutoScrollToMidi?.(evt.midi));
+      }
+      requestAnimationFrame(() => this._updateLatencyBadge());
       return;
     }
 
     // Trong các bài Đọc Khuông Nhạc cũ -> bàn phím USB-MIDI thật vẫn hoạt động mượt mà
     if (evt.source === 'midi') {
-      this.audio.trainerNoteOn(evt.midi, evt.velocity, this.pianoConfig.timbre).catch(() => {});
+      if (!evt.audioHandled) {
+        this.audio.trainerNoteOn(evt.midi, evt.velocity, this.pianoConfig.timbre).catch(() => {});
+      }
       const pc = ((Math.round(evt.midi) % 12) + 12) % 12;
       this._handlePianoKeyInput(pc);
     }
@@ -3312,10 +3384,15 @@ export class MusicTrainer {
       this.exerciseRunner.handleNoteOff(evt.midi);
       return;
     }
-    this.audio.trainerNoteOff(evt.midi);
+    if (!evt.audioHandled) {
+      this.audio.trainerNoteOff(evt.midi);
+    }
   }
 
-  _onUnifiedActiveChange(snap) {
+  _flushPianoUiUpdate() {
+    const snap = this._pendingUiSnap;
+    if (!snap) return;
+
     const activeSet = new Set(snap.activeMidis || []);
     const latchSet = new Set(snap.latchedMidis || []);
 
@@ -3351,6 +3428,16 @@ export class MusicTrainer {
     } else if (this.pianoSubMode === 'chord-wait') {
       this._evaluateChordWaitStep(snap.activeMidis || []);
     }
+  }
+
+  _onUnifiedActiveChange(snap) {
+    // Dồn mọi thao tác vẽ CSS & phân tích hợp âm sang frame đồ họa tiếp theo để không làm trễ luồng MIDI Audio
+    this._pendingUiSnap = snap;
+    if (this._uiRafId !== null) return;
+    this._uiRafId = requestAnimationFrame(() => {
+      this._uiRafId = null;
+      this._flushPianoUiUpdate();
+    });
   }
 
   _updateLiveChordHud(snap = null) {

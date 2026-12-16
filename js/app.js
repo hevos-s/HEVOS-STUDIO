@@ -18,7 +18,7 @@ import {
   pcToNoteName,
   shouldPreferFlats,
   snapMidiToScale,
-} from './theory.js?v=45';
+} from './theory.js?v=46';
 import {
   CHORD_STYLES,
   CHORD_TIMBRES,
@@ -26,27 +26,27 @@ import {
   MELODY_TIMBRES,
   audioEngine,
   materializeAccompanimentToNotes,
-} from './audioEngine.js?v=45';
+} from './audioEngine.js?v=46';
 import {
   VocalCapture,
   drawVocalWaveform,
   getDefaultMicGain,
   transcribeAudioBufferToMidi,
-} from './pitchToMidi.js?v=45';
-import { PianoRoll } from './pianoRoll.js?v=45';
-import { downloadMidiFile } from './midiExport.js?v=45';
-import { encodeAudioBufferByFormat } from './audioEncode.js?v=45';
-import { MusicTrainer } from './musicTrainer.js?v=45';
-import { VocalStudio } from './vocalStudio.js?v=45';
-import { ArrangementStudio } from './arrangementStudio.js?v=45';
-import { createAmbientScene } from './ambientScene.js?v=45';
-import { midiController } from './midiController.js?v=45';
+} from './pitchToMidi.js?v=46';
+import { PianoRoll } from './pianoRoll.js?v=46';
+import { downloadMidiFile } from './midiExport.js?v=46';
+import { encodeAudioBufferByFormat } from './audioEncode.js?v=46';
+import { MusicTrainer } from './musicTrainer.js?v=46';
+import { VocalStudio } from './vocalStudio.js?v=46';
+import { ArrangementStudio } from './arrangementStudio.js?v=46';
+import { createAmbientScene } from './ambientScene.js?v=46';
+import { midiController } from './midiController.js?v=46';
 import {
   StepSequencerUI,
   createDefaultDrumGrid,
   cloneDrumGrid,
   getSeqPresetById,
-} from './stepSequencer.js?v=45';
+} from './stepSequencer.js?v=46';
 
 const STORAGE_KEY = 'melosketch_projects_v1';
 

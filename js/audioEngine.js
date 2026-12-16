@@ -3,9 +3,9 @@
 // 4 kiểu đệm, Nhịp trống, Giai điệu, Giọng thu nháp, Mixer 4 kênh & Xuất Audio
 // ============================================================================
 
-import { buildBarChordEvents, midiToToneNote } from './theory.js?v=45';
-import { getSeqPresetById } from './stepSequencer.js?v=45';
-import { pianoEngine } from './pianoEngine.js?v=45';
+import { buildBarChordEvents, midiToToneNote } from './theory.js?v=46';
+import { getSeqPresetById } from './stepSequencer.js?v=46';
+import { pianoEngine } from './pianoEngine.js?v=46';
 
 const getToneContext = (Tone) =>
   Tone && typeof Tone.getContext === 'function' ? Tone.getContext() : Tone?.context;
@@ -826,15 +826,25 @@ class AudioEngine {
       return;
     }
     const Tone = window.Tone;
-    const isDesktop = window.innerWidth > 768;
     this._contextConfigured = true;
-    if (!isDesktop) return;
     try {
       if (typeof Tone.Context === 'function' && typeof Tone.setContext === 'function') {
-        Tone.setContext(new Tone.Context({ latencyHint: 'playback', lookAhead: 0.25 }), true);
+        Tone.setContext(
+          new Tone.Context({
+            latencyHint: 'interactive',
+            lookAhead: 0,
+            updateInterval: 0.01,
+          }),
+          true
+        );
+      }
+      const ctx = getToneContext(Tone);
+      if (ctx) {
+        ctx.lookAhead = 0;
+        ctx.updateInterval = 0.01;
       }
     } catch (err) {
-      console.warn('[HEVOS STUDIO Desktop AudioContext]', err);
+      console.warn('[HEVOS STUDIO Interactive AudioContext]', err);
     }
   }
 
@@ -846,6 +856,12 @@ class AudioEngine {
     this._configurePreferredContext();
     const Tone = window.Tone;
     const ctx = getToneContext(Tone);
+    if (ctx) {
+      try {
+        ctx.lookAhead = 0;
+        ctx.updateInterval = 0.01;
+      } catch (_) {}
+    }
     const rawCtx = (ctx && ctx.rawContext) || ctx;
 
     try {
@@ -896,7 +912,6 @@ class AudioEngine {
         throw new Error('Không tìm thấy thư viện Tone.js. Vui lòng kiểm tra kết nối mạng.');
       }
       const Tone = window.Tone;
-      const isDesktop = typeof window !== 'undefined' && window.innerWidth > 768;
 
       this._configurePreferredContext();
       this.unlockSync();
@@ -929,7 +944,8 @@ class AudioEngine {
       try {
         const activeCtx = getToneContext(Tone);
         if (activeCtx) {
-          activeCtx.lookAhead = isDesktop ? 0.25 : 0.15;
+          activeCtx.lookAhead = 0;
+          activeCtx.updateInterval = 0.01;
         }
         const dest = getToneDestination(Tone);
         if (dest) {
@@ -969,7 +985,7 @@ class AudioEngine {
       threshold: -18,
       ratio: 2.2,
       knee: 12,
-      attack: 0.025,
+      attack: 0.005,
       release: 0.25,
     }).connect(this.masterLimiter);
     this.masterLoudnessGain = new Tone.Gain(1.0).connect(this.masterComp);
@@ -988,9 +1004,9 @@ class AudioEngine {
     }).connect(this.masterWarmFilter);
     this.masterBus = new Tone.Gain(1.0).connect(this.masterEQ);
 
-    // Reverb chung song song (tạo headroom sạch, không dồn rè)
+    // Reverb chung song song (preDelay = 0ms cho phản hồi tức thì, headroom sạch)
     this.reverbSend = new Tone.Gain(1);
-    this.reverb = new Tone.Reverb({ decay: 1.85, preDelay: 0.018, wet: 1 });
+    this.reverb = new Tone.Reverb({ decay: 1.85, preDelay: 0, wet: 1 });
     this.reverbReturn = new Tone.Gain(0.24).connect(this.masterBus);
     this.reverbSend.connect(this.reverb);
     this.reverb.connect(this.reverbReturn);
@@ -1235,8 +1251,59 @@ class AudioEngine {
     return pianoEngine.subscribeStatus(cb);
   }
 
+  getHardwareLatencyInfo() {
+    const Tone = typeof window !== 'undefined' ? window.Tone : null;
+    const ctx = Tone ? getToneContext(Tone) : null;
+    const rawCtx = (ctx && ctx.rawContext) || ctx;
+    const baseLat = rawCtx && Number.isFinite(rawCtx.baseLatency) ? rawCtx.baseLatency : 0.01;
+    const outLat =
+      rawCtx && Number.isFinite(rawCtx.outputLatency) && rawCtx.outputLatency > 0
+        ? rawCtx.outputLatency
+        : 0.01;
+    const totalMs = Math.max(2, Math.round((baseLat + outLat) * 1000));
+    const latencyHint = (ctx && ctx.latencyHint) || (rawCtx && rawCtx.latencyHint) || 'interactive';
+    const lookAhead = ctx && typeof ctx.lookAhead === 'number' ? ctx.lookAhead : 0;
+    const updateInterval = ctx && typeof ctx.updateInterval === 'number' ? ctx.updateInterval : 0.01;
+    return {
+      totalMs,
+      baseLatencyMs: Math.round(baseLat * 1000),
+      outputLatencyMs: Math.round(outLat * 1000),
+      latencyHint,
+      lookAhead,
+      updateInterval,
+    };
+  }
+
   setPianoMidiHeldCheck(fn) {
     pianoEngine.setIsMidiHeldCheck(fn);
+  }
+
+  triggerLiveSampledNoteOn(midi, velocity = 0.82, timbreId = null) {
+    const useTimbre = timbreId || this.trainerTimbre || 'u4_felt';
+    if (!this.initialized || !this._isSampledTrainerTimbre(useTimbre) || !pianoEngine.isLoaded()) {
+      return false;
+    }
+    this.unlockSync();
+    const rounded = Math.max(21, Math.min(108, Math.round(midi)));
+    const vel = Number.isFinite(velocity) ? Math.max(0.08, Math.min(0.95, velocity)) : 0.82;
+    this._heldTrainerMidis.add(rounded);
+    pianoEngine.setFeltMode(useTimbre !== 'grand_sampled' && useTimbre !== 'grand');
+    const ok = pianoEngine.triggerLiveNoteOn(rounded, vel);
+    if (ok) {
+      this._activeTrainerNotes.set(rounded, useTimbre);
+    }
+    return ok;
+  }
+
+  triggerLiveSampledNoteOff(midi) {
+    if (!this.initialized || !pianoEngine.isLoaded()) return false;
+    const rounded = Math.max(21, Math.min(108, Math.round(midi)));
+    this._heldTrainerMidis.delete(rounded);
+    const timbre = this._activeTrainerNotes.get(rounded) || this.trainerTimbre || 'u4_felt';
+    if (!this._isSampledTrainerTimbre(timbre)) return false;
+    this._activeTrainerNotes.delete(rounded);
+    pianoEngine.triggerLiveNoteOff(rounded);
+    return true;
   }
 
   ensurePianoLoaded() {
@@ -2885,14 +2952,25 @@ class AudioEngine {
     this._heldTrainerMidis.add(rounded);
     this.unlockSync();
 
+    const useTimbre = timbreId || this.trainerTimbre || 'u4_felt';
+    // Hot path đồng bộ tuyệt đối: phát ngay ở Tone.immediate() nếu context & sampler đã sẵn sàng
+    if (this.initialized && this._isSampledTrainerTimbre(useTimbre) && pianoEngine.isLoaded()) {
+      pianoEngine.setFeltMode(useTimbre !== 'grand_sampled' && useTimbre !== 'grand');
+      pianoEngine.triggerLiveNoteOn(rounded, vel);
+      this._activeTrainerNotes.set(rounded, useTimbre);
+      return;
+    }
+
     if (!this.initialized || !this.isAudioRunning()) {
       await this.ensureReady();
     }
-    const useTimbre = timbreId || this.trainerTimbre || 'u4_felt';
     if (this._isSampledTrainerTimbre(useTimbre) && !pianoEngine.isLoaded()) {
       await pianoEngine.preload();
     }
-    const t = this._nextSafeTime('trainer', getToneNow(window.Tone) + 0.004);
+    const t =
+      window.Tone && typeof window.Tone.immediate === 'function'
+        ? window.Tone.immediate()
+        : getToneNow(window.Tone);
 
     if (this._isSampledTrainerTimbre(useTimbre)) {
       pianoEngine.setFeltMode(useTimbre !== 'grand_sampled' && useTimbre !== 'grand');
@@ -2907,7 +2985,7 @@ class AudioEngine {
           try { prevSynth?.triggerRelease(midiToToneNote(rounded), t); } catch (_) {}
         }
       }
-      pianoEngine.triggerAttack(rounded, vel, t);
+      pianoEngine.triggerLiveNoteOn(rounded, vel, t);
       this._activeTrainerNotes.set(rounded, useTimbre);
       return;
     }
@@ -2924,7 +3002,7 @@ class AudioEngine {
       if (this._activeTrainerNotes.has(rounded)) {
         const prevTimbre = this._activeTrainerNotes.get(rounded);
         if (this._isSampledTrainerTimbre(prevTimbre)) {
-          pianoEngine.triggerRelease(rounded, t);
+          pianoEngine.triggerLiveNoteOff(rounded, t);
         } else {
           const prevSynth = this._getTrainerSynth(prevTimbre);
           try { prevSynth?.triggerRelease(noteName, t); } catch (_) {}
@@ -2943,15 +3021,18 @@ class AudioEngine {
 
     const timbre = this._activeTrainerNotes.get(rounded) || this.trainerTimbre || 'u4_felt';
     this._activeTrainerNotes.delete(rounded);
-    const t = this._nextSafeTime('trainer', getToneNow(window.Tone) + 0.004);
 
     if (this._isSampledTrainerTimbre(timbre)) {
-      pianoEngine.triggerRelease(rounded, t);
+      pianoEngine.triggerLiveNoteOff(rounded);
       return;
     }
     const synth = this._getTrainerSynth(timbre);
     if (!synth) return;
 
+    const t =
+      window.Tone && typeof window.Tone.immediate === 'function'
+        ? window.Tone.immediate()
+        : getToneNow(window.Tone);
     try {
       synth.triggerRelease(midiToToneNote(rounded), t);
     } catch (_) {}
@@ -3688,7 +3769,7 @@ class AudioEngine {
       warmFilterQ: this.masterWarmFilter ? this.masterWarmFilter.Q.value : 0.7,
       compThreshold: this.masterComp ? this.masterComp.threshold.value : -18,
       compRatio: this.masterComp ? this.masterComp.ratio.value : 2.2,
-      compAttack: this.masterComp ? this.masterComp.attack.value : 0.025,
+      compAttack: this.masterComp ? this.masterComp.attack.value : 0.005,
       compRelease: this.masterComp ? this.masterComp.release.value : 0.25,
       limiterThreshold: this.masterLimiter ? this.masterLimiter.threshold.value : -2.5,
       ceilingLinear: 0.7498,

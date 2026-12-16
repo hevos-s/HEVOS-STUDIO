@@ -90,6 +90,13 @@ export class PianoEngine {
     this.statusState = 'idle'; // 'idle' | 'loading' | 'ready' | 'error'
     this.lastError = null;
     this._statusListeners = new Set();
+    this.trimStats = {
+      trimmedCount: 0,
+      sampleCount: EXPECTED_SAMPLE_COUNT,
+      avgTrimmedMs: 0,
+      maxTrimmedMs: 0,
+      minTrimmedMs: 0,
+    };
 
     // Singleton Tone.Sampler + 1 chuỗi xử lý âm sắc chung định tuyến 2 ngõ ra
     this.sampler = null;
@@ -320,16 +327,25 @@ export class PianoEngine {
     return ctx && typeof ctx.now === 'function' ? ctx.now() : typeof Tone.now === 'function' ? Tone.now() : 0;
   }
 
+  _immediate() {
+    const Tone = this.Tone || (typeof window !== 'undefined' ? window.Tone : null);
+    if (Tone && typeof Tone.immediate === 'function') {
+      return Tone.immediate();
+    }
+    const ctx = Tone && typeof Tone.getContext === 'function' ? Tone.getContext() : Tone?.context;
+    const raw = (ctx && ctx.rawContext) || ctx;
+    return raw && typeof raw.currentTime === 'number' ? raw.currentTime : this._now();
+  }
+
   _safeTime(requested, bucket = 'trainer') {
-    const base = Number.isFinite(requested) ? requested : this._now() + 0.004;
+    const base = Number.isFinite(requested) ? requested : this._immediate();
     if (bucket === 'studio') {
       const next = Math.max(base, this._lastStudioTime + 0.0008);
       this._lastStudioTime = next;
       return next;
     }
-    const next = Math.max(base, this._lastTrainerTime + 0.0008);
-    this._lastTrainerTime = next;
-    return next;
+    // Cho phép bắn tức thì cùng timestamp ở chế độ live (Tone.Sampler tạo BufferSource riêng mỗi nốt)
+    return base;
   }
 
   _buildSharedChain() {
@@ -441,6 +457,90 @@ export class PianoEngine {
     this._applyToneForRoute();
   }
 
+  _trimSamplerLeadingSilence(threshold = 0.0015) {
+    if (!this.sampler || !this.sampler._buffers) return;
+    const Tone = this.Tone || (typeof window !== 'undefined' ? window.Tone : null);
+    const ctx = Tone && typeof Tone.getContext === 'function' ? Tone.getContext() : Tone?.context;
+    const rawCtx = (ctx && ctx.rawContext) || ctx;
+
+    let trimmedCount = 0;
+    let totalTrimMs = 0;
+    let maxTrimMs = 0;
+    let minTrimMs = Infinity;
+
+    Object.values(PIANO_SAMPLE_MIDI_MAP).forEach((midi) => {
+      try {
+        if (!this.sampler._buffers.has(midi)) return;
+        const tb = this.sampler._buffers.get(midi);
+        const buf = tb && typeof tb.get === 'function' ? tb.get() : null;
+        if (!buf || typeof buf.getChannelData !== 'function' || buf.length < 1024) return;
+
+        const nCh = Math.max(1, buf.numberOfChannels || 1);
+        const sr = buf.sampleRate || 44100;
+        let firstIdx = buf.length;
+
+        for (let ch = 0; ch < nCh; ch++) {
+          const data = buf.getChannelData(ch);
+          for (let i = 0; i < firstIdx; i++) {
+            if (Math.abs(data[i]) > threshold) {
+              firstIdx = i;
+              break;
+            }
+          }
+        }
+
+        if (firstIdx >= buf.length) return;
+        // Giữ tối đa ~0.25ms chuyển tiếp mượt chống click, cắt toàn bộ khoảng lặng đệm MP3 đầu file
+        const padSamples = 10;
+        const startSample = Math.max(0, firstIdx - padSamples);
+        const trimMs = (startSample / sr) * 1000;
+        if (startSample <= 12 || buf.length - startSample < 512) {
+          minTrimMs = Math.min(minTrimMs, trimMs);
+          return;
+        }
+
+        const newLen = buf.length - startSample;
+        const outBuf =
+          typeof AudioBuffer === 'function'
+            ? new AudioBuffer({ numberOfChannels: nCh, length: newLen, sampleRate: sr })
+            : rawCtx && typeof rawCtx.createBuffer === 'function'
+              ? rawCtx.createBuffer(nCh, newLen, sr)
+              : null;
+        if (!outBuf) return;
+
+        const fadeSamples = Math.min(10, newLen);
+        for (let ch = 0; ch < nCh; ch++) {
+          const src = buf.getChannelData(ch);
+          const dst = outBuf.getChannelData(ch);
+          dst.set(src.subarray(startSample));
+          for (let f = 0; f < fadeSamples; f++) {
+            dst[f] *= f / fadeSamples;
+          }
+        }
+
+        if (typeof tb.set === 'function') {
+          tb.set(outBuf);
+          trimmedCount += 1;
+          totalTrimMs += trimMs;
+          maxTrimMs = Math.max(maxTrimMs, trimMs);
+          minTrimMs = Math.min(minTrimMs, trimMs);
+        }
+      } catch (_) {}
+    });
+
+    this.trimStats = {
+      trimmedCount,
+      sampleCount: EXPECTED_SAMPLE_COUNT,
+      avgTrimmedMs: trimmedCount > 0 ? Number((totalTrimMs / trimmedCount).toFixed(1)) : 0,
+      maxTrimmedMs: Number(maxTrimMs.toFixed(1)),
+      minTrimmedMs: Number.isFinite(minTrimMs) ? Number(minTrimMs.toFixed(1)) : 0,
+    };
+  }
+
+  getTrimStats() {
+    return { ...this.trimStats };
+  }
+
   preload() {
     const Tone = this.Tone || (typeof window !== 'undefined' ? window.Tone : null);
     if (!Tone) {
@@ -484,6 +584,7 @@ export class PianoEngine {
           return;
         }
         settled = true;
+        this._trimSamplerLeadingSilence(0.0015);
         this.statusState = 'ready';
         this.lastError = null;
         this._notifyStatus();
@@ -683,7 +784,8 @@ export class PianoEngine {
     } catch (_) {}
   }
 
-  triggerAttack(midi, velocity = 0.82, requestedTime = null) {
+  // Đánh nốt trực tiếp độ trễ cực thấp (0ms lookAhead, KHÔNG Micro-Roll)
+  triggerLiveNoteOn(midi, velocity = 0.82, requestedTime = null) {
     if (!this.isLoaded()) {
       this.preload();
       return false;
@@ -692,7 +794,7 @@ export class PianoEngine {
 
     const m = clampMidi(midi);
     const vel = this._shapeVelocity(velocity, true);
-    const safeTime = this._safeTime(requestedTime, 'trainer');
+    const safeTime = Number.isFinite(requestedTime) ? requestedTime : this._immediate();
     const { pitchArg } = this._computePitchArg(m, true);
 
     if (this._activeTrainerByMidi.has(m)) {
@@ -718,25 +820,33 @@ export class PianoEngine {
     }
   }
 
-  noteOn(midi, velocity = 0.82, requestedTime = null) {
-    return this.triggerAttack(midi, velocity, requestedTime);
-  }
-
-  triggerRelease(midi, requestedTime = null) {
+  triggerLiveNoteOff(midi, requestedTime = null) {
     const m = clampMidi(midi);
     const entry = this._activeTrainerByMidi.get(m);
     if (!entry || !this.sampler) return;
     this._activeTrainerByMidi.delete(m);
     this._activeTrainerVoices = this._activeTrainerVoices.filter((v) => v !== entry);
 
-    const safeTime = this._safeTime(requestedTime, 'trainer');
+    const safeTime = Number.isFinite(requestedTime) ? requestedTime : this._immediate();
     try {
       this.sampler.triggerRelease(entry.pitchArg, safeTime);
     } catch (_) {}
   }
 
+  triggerAttack(midi, velocity = 0.82, requestedTime = null) {
+    return this.triggerLiveNoteOn(midi, velocity, requestedTime);
+  }
+
+  noteOn(midi, velocity = 0.82, requestedTime = null) {
+    return this.triggerLiveNoteOn(midi, velocity, requestedTime);
+  }
+
+  triggerRelease(midi, requestedTime = null) {
+    return this.triggerLiveNoteOff(midi, requestedTime);
+  }
+
   noteOff(midi, requestedTime = null) {
-    return this.triggerRelease(midi, requestedTime);
+    return this.triggerLiveNoteOff(midi, requestedTime);
   }
 
   triggerAttackRelease(midi, durationSec = 0.65, requestedTime = null, velocity = 0.8) {

@@ -9,7 +9,7 @@ import {
   midiToNoteName,
   shouldPreferFlats,
   snapMidiToScale,
-} from './theory.js?v=45';
+} from './theory.js?v=46';
 
 const MIN_MIDI = 36; // C2 (bao gồm trọn vẹn bè Bass E2..D#3 trên làn Chords Piano)
 const MAX_MIDI = 84; // C6
