@@ -4,8 +4,8 @@
 // - Đồng bộ phát nhạc gốc với đèn Hợp âm, tua theo ô hợp âm & đẩy sang Beat / Đàn / Playlist
 // ============================================================================
 
-import { detectKeyFromAudioBuffer } from './autoTune.js?v=42';
-import { SCALES, getScaleSet, pcToNoteName, shouldPreferFlats } from './theory.js?v=42';
+import { detectKeyFromAudioBuffer } from './autoTune.js?v=43';
+import { SCALES, getScaleSet, pcToNoteName, shouldPreferFlats } from './theory.js?v=43';
 
 const FLAT_PREF_ROOTS = new Set([1, 3, 5, 6, 8, 10]);
 
@@ -320,7 +320,7 @@ export function quantizeTimelineToBars({
         barStyle = 'break';
         breathBarCount++;
       } else if (barEnergies[b] < medianEnergy * 0.38) {
-        barStyle = 'sustain';
+        barStyle = 'airy_roll';
         breathBarCount++;
       }
     }

@@ -11,7 +11,7 @@ export {
   resetTheoryProgress,
   saveTheoryProgress,
   setLastLessonId,
-} from './musicTheory.js?v=42';
+} from './musicTheory.js?v=43';
 
 export const CURRICULUM_STAGES = [
   {

@@ -3,8 +3,8 @@
 // 4 kiểu đệm, Nhịp trống, Giai điệu, Giọng thu nháp, Mixer 4 kênh & Xuất Audio
 // ============================================================================
 
-import { buildBarChordEvents, midiToToneNote } from './theory.js?v=42';
-import { getSeqPresetById } from './stepSequencer.js?v=42';
+import { buildBarChordEvents, midiToToneNote } from './theory.js?v=43';
+import { getSeqPresetById } from './stepSequencer.js?v=43';
 
 const getToneContext = (Tone) =>
   Tone && typeof Tone.getContext === 'function' ? Tone.getContext() : Tone?.context;
@@ -29,6 +29,27 @@ export const CHORD_TIMBRES = [
 ];
 
 export const CHORD_STYLES = [
+  {
+    id: 'vocal_pocket',
+    group: 'Đệm Phím Piano Cơ Bản',
+    shortLabel: 'Đệm Hát Quốc Dân',
+    label: 'Đệm Hát Quốc Dân (1 – 2& – 3)',
+    desc: 'Đệm Hát Quốc Dân · Bass phách 1, vuốt rải 22ms, nảy êm bước 7, đặt lại bước 9, chừa phách 4 cho ca sĩ lấy hơi. Né giọng hát, hợp Pop/Ballad/Indie/R&B.',
+  },
+  {
+    id: 'warm_pulse',
+    group: 'Đệm Phím Piano Cơ Bản',
+    shortLabel: 'Phách Đều Ấm',
+    label: 'Đệm Phách Đều Ấm (Pop Pulse)',
+    desc: 'Phách Đều Ấm · Dập 4 phách với đường cong lực 0.78 – 0.50 – 0.68 – 0.46, Bass phách 1 & 3, hợp điệp khúc Pop/V-Pop cần độ đẩy nhịp đều.',
+  },
+  {
+    id: 'airy_roll',
+    group: 'Đệm Phím Piano Cơ Bản',
+    shortLabel: 'Rải Ngân Thoáng',
+    label: 'Rải Ngân Thoáng (Airy Sustain Roll)',
+    desc: 'Rải Ngân Thoáng · Một cú vuốt rải thong thả 42ms rồi ngân như đạp Sustain Pedal cả ô. Hợp Intro, Verse êm hoặc đoạn vocal dày chữ.',
+  },
   {
     id: 'yg_bounce',
     group: 'Đệm Sân Khấu · K-Pop / US-UK',
@@ -274,8 +295,25 @@ export function generateAccompanimentEvents({
   const lenChords = voicedChords.length;
   voicedChords.slice(0, totalBars).forEach((vc, barIdx) => {
     const nextVc = lenChords > 0 ? voicedChords[(barIdx + 1) % Math.min(lenChords, totalBars)] : null;
-    const barEvents = buildBarChordEvents(vc, barIdx, chordStyle, nextVc, totalBars);
+    const barEvents = buildBarChordEvents(vc, barIdx, chordStyle, nextVc, totalBars, clampedBpm);
     barEvents.forEach((ev, evIdx) => {
+      // Nốt của 3 kiểu Đệm Hát đã mang sẵn Micro-Roll / Micro-Timing / Velocity chuẩn -> giữ nguyên 100%
+      if (ev.humanized) {
+        const hStart = Math.max(0, Math.min(totalBeats - 0.04, ev.startBeat));
+        const hRawDur = ev.durationBeat ?? ev.durationBeats ?? 0.5;
+        const hDur = Math.max(0.08, Math.min(hRawDur, totalBeats - hStart));
+        const hEvent = {
+          midi: Math.max(0, Math.min(127, Math.round(ev.midi))),
+          startBeat: Number(hStart.toFixed(5)),
+          durationBeat: Number(hDur.toFixed(5)),
+          velocity: Number(Math.max(0.15, Math.min(0.96, ev.velocity)).toFixed(3)),
+          role: ev.role === 'bass' ? 'bass' : 'chord',
+        };
+        allEvents.push(hEvent);
+        if (hEvent.role === 'bass') bassEvents.push(hEvent);
+        else chordEvents.push(hEvent);
+        return;
+      }
       const swungBeat = applySwingBeat(
         ev.startBeat,
         totalBeats,

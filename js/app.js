@@ -18,7 +18,7 @@ import {
   pcToNoteName,
   shouldPreferFlats,
   snapMidiToScale,
-} from './theory.js?v=42';
+} from './theory.js?v=43';
 import {
   CHORD_STYLES,
   CHORD_TIMBRES,
@@ -26,27 +26,27 @@ import {
   MELODY_TIMBRES,
   audioEngine,
   materializeAccompanimentToNotes,
-} from './audioEngine.js?v=42';
+} from './audioEngine.js?v=43';
 import {
   VocalCapture,
   drawVocalWaveform,
   getDefaultMicGain,
   transcribeAudioBufferToMidi,
-} from './pitchToMidi.js?v=42';
-import { PianoRoll } from './pianoRoll.js?v=42';
-import { downloadMidiFile } from './midiExport.js?v=42';
-import { encodeAudioBufferByFormat } from './audioEncode.js?v=42';
-import { MusicTrainer } from './musicTrainer.js?v=42';
-import { VocalStudio } from './vocalStudio.js?v=42';
-import { ArrangementStudio } from './arrangementStudio.js?v=42';
-import { createAmbientScene } from './ambientScene.js?v=42';
-import { midiController } from './midiController.js?v=42';
+} from './pitchToMidi.js?v=43';
+import { PianoRoll } from './pianoRoll.js?v=43';
+import { downloadMidiFile } from './midiExport.js?v=43';
+import { encodeAudioBufferByFormat } from './audioEncode.js?v=43';
+import { MusicTrainer } from './musicTrainer.js?v=43';
+import { VocalStudio } from './vocalStudio.js?v=43';
+import { ArrangementStudio } from './arrangementStudio.js?v=43';
+import { createAmbientScene } from './ambientScene.js?v=43';
+import { midiController } from './midiController.js?v=43';
 import {
   StepSequencerUI,
   createDefaultDrumGrid,
   cloneDrumGrid,
   getSeqPresetById,
-} from './stepSequencer.js?v=42';
+} from './stepSequencer.js?v=43';
 
 const STORAGE_KEY = 'melosketch_projects_v1';
 
@@ -590,7 +590,7 @@ function populateSelects() {
     .join('');
 
   if (el.pianoStyleChips) {
-    const pianoBaseIds = ['block', 'broken_1357', 'pattern_158', 'bass_chord'];
+    const pianoBaseIds = ['vocal_pocket', 'warm_pulse', 'airy_roll', 'block', 'broken_1357', 'pattern_158', 'bass_chord'];
     el.pianoStyleChips.innerHTML = pianoBaseIds
       .map((id) => {
         const s = CHORD_STYLES.find((item) => item.id === id);
@@ -3202,6 +3202,8 @@ function init() {
         state.remixSourceName = remixMode ? (sourceName || 'Bản nhạc Phân tích') : '';
         if (remixMode) {
           state.remixChordsBackup = nextChords.map(cloneChordSpec);
+          // Mặc định thông minh: Đệm Hát Quốc Dân (1 – 2& – 3) làm nền cho bài remix
+          state.chordStyle = 'vocal_pocket';
         }
 
         // Đặt lại chế độ đệm Piano tự động khớp với vòng hợp âm mới đẩy sang

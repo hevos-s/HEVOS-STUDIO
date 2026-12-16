@@ -51,6 +51,9 @@ export const CHORD_EXTENSIONS = [
 
 export const BAR_COMP_STYLES = [
   { id: 'default', label: 'Theo mặc định chung', shortLabel: 'Mặc định' },
+  { id: 'vocal_pocket', label: 'Đệm Hát Quốc Dân (1 – 2& – 3)', shortLabel: 'Quốc dân' },
+  { id: 'warm_pulse', label: 'Đệm Phách Đều Ấm (Pop Pulse)', shortLabel: 'Phách đều ấm' },
+  { id: 'airy_roll', label: 'Rải Ngân Thoáng (Airy Sustain Roll)', shortLabel: 'Ngân thoáng' },
   { id: 'sustain', label: 'Ngân dài giữ Pedal (Sustain)', shortLabel: 'Sustain' },
   { id: 'pattern_158', label: 'Rải 1-5-8 Piano', shortLabel: '1-5-8' },
   { id: 'pop_pulse', label: 'Đập phách đều (Pop Pulse)', shortLabel: 'Pop Pulse' },
@@ -1527,6 +1530,158 @@ function _buildSingleChordFullBarEvents(
   return events;
 }
 
+// ============================================================================
+// 3 Kiểu Đệm Hát Piano Quốc Dân: vuốt ngón vi mô (Micro-Roll) + né giọng hát (Vocal Pocket)
+// ============================================================================
+export const VOCAL_ACCOMP_STYLE_IDS = ['vocal_pocket', 'warm_pulse', 'airy_roll'];
+const VOCAL_ACCOMP_STYLE_SET = new Set(VOCAL_ACCOMP_STYLE_IDS);
+
+export function isVocalAccompStyle(styleId) {
+  return VOCAL_ACCOMP_STYLE_SET.has(styleId);
+}
+
+const POCKET_TOP_VELOCITY_FACTOR = 0.86; // giảm 14% lực nốt cao nhất tay phải
+const POCKET_MAX_MIDI = 67; // G4
+const POCKET_MIN_MIDI = 48; // C3
+
+function foldPocketUpper(upperMidis, octaveShift = 0) {
+  const shift = Math.round(Number(octaveShift) || 0) * 12;
+  const maxM = POCKET_MAX_MIDI + shift;
+  const minM = POCKET_MIN_MIDI + shift;
+  let u = [...upperMidis].sort((a, b) => a - b);
+  while (u.length > 0 && u[u.length - 1] > maxM && u[0] - 12 >= minM) {
+    u = u.map((m) => m - 12);
+  }
+  u = u.map((m) => (m > maxM && m - 12 >= minM ? m - 12 : m));
+  return Array.from(new Set(u)).sort((a, b) => a - b);
+}
+
+function pocketHashUnit(a, b, c) {
+  const x = Math.sin(a * 127.1 + b * 311.7 + c * 74.7) * 43758.5453;
+  return (x - Math.floor(x)) * 2 - 1;
+}
+
+/**
+ * Sinh nốt cho 3 kiểu đệm hát. mode: 'full' (cả ô), 'half1' (phách 1–2), 'half2' (phách 3–4).
+ * Mọi nốt gắn humanized:true để generateAccompanimentEvents không cộng thêm swing/jitter lần 2.
+ */
+function buildVocalPocketEvents({
+  style,
+  voiced,
+  barIndex,
+  mode = 'full',
+  nextVoiced = null,
+  bpm = 90,
+  totalBars = 4,
+}) {
+  const barStart = barIndex * 4;
+  const base = mode === 'half2' ? 2 : 0;
+  const end = mode === 'full' ? 4 : base + 2;
+  const safeBpm = Math.max(40, Math.min(240, Number(bpm) || 90));
+  const msToBeats = (ms) => (ms / 1000) * (safeBpm / 60);
+  const upper = foldPocketUpper(voiced.upperMidis, voiced.octaveShift);
+  const bass = voiced.bassMidi;
+  const bassHigh = bass + 12 <= 57 ? bass + 12 : null;
+  const events = [];
+  let noteSeq = 0;
+
+  const addEvent = (midi, startOffset, dur, vel, role) => {
+    noteSeq++;
+    const jitter = pocketHashUnit(barIndex + 1 + base, midi, noteSeq) * msToBeats(4);
+    const start = Math.max(0, startOffset + jitter);
+    const durationBeat = Math.max(0.15, dur);
+    events.push({
+      midi,
+      startBeat: barStart + start,
+      durationBeat,
+      durationBeats: durationBeat,
+      velocity: Math.min(0.95, Math.max(0.15, vel)),
+      role,
+      humanized: true,
+    });
+  };
+
+  // 1 cú nhấn: Bass (tuỳ chọn) + vuốt rải hợp âm từ thấp lên cao, ngân tới 94% khoảng cách hit kế tiếp
+  const strike = (at, gapEnd, opts) => {
+    const {
+      vel,
+      rollMs = 0,
+      chordNotes = upper,
+      bassVel = 0,
+      bassGapEnd = gapEnd,
+      bassOctave = false,
+    } = opts;
+    const rollBeats = msToBeats(rollMs);
+    const count = (bassVel > 0 ? 1 : 0) + chordNotes.length;
+    const step = count > 1 ? rollBeats / (count - 1) : 0;
+    const chordGap = Math.max(0.25, gapEnd - at);
+    let k = 0;
+    if (bassVel > 0) {
+      const bassDur = Math.max(0.5, (bassGapEnd - at) * 0.96);
+      addEvent(bass, at, bassDur, bassVel, 'bass');
+      if (bassOctave && bassHigh !== null) {
+        addEvent(bassHigh, at + step * 0.5, bassDur, bassVel * 0.62, 'bass');
+      }
+      k++;
+    }
+    chordNotes.forEach((m, i) => {
+      const isTop = i === chordNotes.length - 1;
+      let v = vel - i * 0.008;
+      if (isTop) v *= POCKET_TOP_VELOCITY_FACTOR;
+      const offset = k * step;
+      addEvent(m, at + offset, Math.max(0.2, chordGap * 0.94 - offset), v, 'chord');
+      k++;
+    });
+  };
+
+  if (style === 'vocal_pocket') {
+    // Đệm Hát Quốc Dân (1 – 2& – 3): bước 1, bước 7, bước 9 (+ nốt dẫn mỏng bước 15)
+    if (mode === 'half2') {
+      strike(2.0, 4.0, { vel: 0.68, rollMs: 20, bassVel: 0.74, bassOctave: true });
+    } else {
+      const hitEnd = mode === 'full' ? 4.0 : 2.0;
+      const touchTo = 2.0;
+      let leadMidi = null;
+      if (mode === 'full' && nextVoiced && Array.isArray(nextVoiced.upperMidis) && nextVoiced.upperMidis.length > 0) {
+        const wantLead = barIndex % 2 === 1 || barIndex === totalBars - 1;
+        if (wantLead) {
+          const nextFolded = foldPocketUpper(nextVoiced.upperMidis, nextVoiced.octaveShift);
+          const topNow = upper[upper.length - 1];
+          leadMidi = nextFolded.reduce(
+            (best, m) => (Math.abs(m - topNow) < Math.abs(best - topNow) ? m : best),
+            nextFolded[0]
+          );
+        }
+      }
+      strike(0.0, 1.5, { vel: 0.76, rollMs: 22, bassVel: 0.78, bassGapEnd: hitEnd, bassOctave: true });
+      strike(1.5, touchTo, { vel: 0.56, rollMs: 10, chordNotes: upper.slice(-3) });
+      if (mode === 'full') {
+        strike(2.0, leadMidi !== null ? 3.5 : 4.0, { vel: 0.68, rollMs: 18 });
+        if (leadMidi !== null) {
+          addEvent(leadMidi, 3.5, 0.46, 0.40, 'chord');
+        }
+      }
+    }
+  } else if (style === 'warm_pulse') {
+    // Đệm Phách Đều Ấm: 4 phách với đường cong lực 0.78 / 0.50 / 0.68 / 0.46, Bass phách 1 & 3
+    const velCurve = [0.78, 0.50, 0.68, 0.46];
+    for (let b = Math.floor(base); b < end; b++) {
+      const isDown = b === 0 || b === 2;
+      strike(b, b + 1, {
+        vel: velCurve[b],
+        rollMs: isDown ? 12 : 0,
+        bassVel: b === 0 ? 0.78 : b === 2 ? 0.70 : 0,
+        bassGapEnd: Math.min(b + 2, end),
+      });
+    }
+  } else {
+    // Rải Ngân Thoáng: 1 cú vuốt rải thong thả 42ms rồi ngân như đạp Sustain Pedal
+    strike(base, end, { vel: 0.70, rollMs: 42, bassVel: 0.70 });
+  }
+
+  return events;
+}
+
 /**
  * Tạo mảng sự kiện nốt (deterministic, theo đơn vị beat) cho 1 ô nhịp dựa vào kiểu đệm.
  * Hỗ trợ:
@@ -1539,7 +1694,8 @@ export function buildBarChordEvents(
   barIndex,
   style = 'rnb',
   nextVoicedChord = null,
-  totalBars = 4
+  totalBars = 4,
+  bpm = 90
 ) {
   if (!voicedChord || !Array.isArray(voicedChord.upperMidis) || voicedChord.upperMidis.length === 0) {
     return [];
@@ -1551,6 +1707,27 @@ export function buildBarChordEvents(
 
   if (effStyle === 'break') {
     return [];
+  }
+
+  if (VOCAL_ACCOMP_STYLE_SET.has(effStyle)) {
+    if (voicedChord.split && voicedChord.secondVoiced) {
+      const h1 = buildVocalPocketEvents({
+        style: effStyle, voiced: voicedChord, barIndex, mode: 'half1', bpm, totalBars,
+      });
+      const h2 = buildVocalPocketEvents({
+        style: effStyle, voiced: voicedChord.secondVoiced, barIndex, mode: 'half2', bpm, totalBars,
+      });
+      return [...h1, ...h2].sort((a, b) => a.startBeat - b.startBeat || a.midi - b.midi);
+    }
+    return buildVocalPocketEvents({
+      style: effStyle,
+      voiced: voicedChord,
+      barIndex,
+      mode: 'full',
+      nextVoiced: nextVoicedChord,
+      bpm,
+      totalBars,
+    }).sort((a, b) => a.startBeat - b.startBeat || a.midi - b.midi);
   }
 
   if (voicedChord.split && voicedChord.secondVoiced) {
